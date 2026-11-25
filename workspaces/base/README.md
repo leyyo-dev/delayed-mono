@@ -37,7 +37,9 @@ import { sqlDelayedStore } from '@leyyo/delayed-sql'; // or @leyyo/delayed-docum
 delayedJobs.use(sqlDelayedStore('main')); // once, before the application starts
 ```
 
-The runner starts when the application is ready and stops when it drains (`DelayedHost`). Without a
+The runner starts when the application is ready and stops when it drains (`DelayedHost`): it
+aborts the running jobs' `ctx.signal` and waits for them at most 5 s, within the default force
+exit of the shutdown; a job that did not end is claimed again after its claim ends. Without a
 store and without a job class nothing starts; a job class without a store stops the start
 (`leyyo.delayed.no-store`).
 
