@@ -1,0 +1,486 @@
+import {
+  BaseError,
+  callHandler,
+  DeveloperError,
+  HookSet,
+  logger,
+  messaging,
+  registry,
+  settings,
+  systemInfo,
+  testResets,
+  type HookTransport,
+} from '@leyyo/core';
+import { retryTool } from '@leyyo/util-retry';
+import type { AddOutcome } from './add-outcome.ts';
+import type { ChangeOutcome } from './change-outcome.ts';
+import { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
+import type { DelayedJobOutcome } from './delayed-job-outcome.ts';
+import { DelayedJobRunningError } from './delayed-job-running.error.ts';
+import { DelayedSettings } from './delayed.settings.ts';
+import type { ExistsPolicy } from './exists-policy.ts';
+import type { DelayedJobFinished, DelayedJobHook } from './hook.ts';
+import { inputTool, type DelayedTime } from './input-tool.ts';
+import { jobCatalog, type KnownJob } from './job-catalog.ts';
+import { delayedJobDef, type BaseDelayedJob, type DelayedJobContext } from './job.ts';
+import { jobIds } from './job-ids.ts';
+import { delayedMetrics } from './metrics.ts';
+import type { DelayedJobError, DelayedJobRecord, DelayedStore } from './store.ts';
+
+/** A class of `@DelayedJob` with data `D`. */
+export type DelayedJobClass<D> = abstract new (...args: never[]) => BaseDelayedJob<D>;
+
+/** What `schedule` takes besides the job. */
+export type ScheduleInput<D> = DelayedTime & {
+  /** The job's data; JSON, as JSON gives it back to `run`. */
+  readonly data: D;
+  /**
+   * Makes the job one of its kind: a second `schedule` with the key finds it (`onExists`), and its
+   * id is the same on every pod.
+   */
+  readonly key?: string;
+  /** What a second `schedule` with the key does; `keep` by default. */
+  readonly onExists?: ExistsPolicy;
+};
+
+/** What `schedule` did. */
+export interface ScheduledJob {
+  readonly id: string;
+  readonly outcome: AddOutcome;
+  /** When it is due, ISO 8601 in UTC; of the waiting job when it was kept. */
+  readonly runAt: string;
+}
+
+/** What one round of `runDue` did, by outcome. */
+export type DueRound = Readonly<Record<DelayedJobOutcome, number>>;
+
+/** The delayed jobs of the process. */
+export interface DelayedJobs {
+  /**
+   * The store the jobs wait in; the application gives it once, before the start.
+   * @throws {DeveloperError} `leyyo.delayed.store-set` for a second store, or after the start.
+   */
+  use(store: DelayedStore): void;
+  /**
+   * Attaches a hook: told when a try of a job ends (`DelayedJobHook`). Only the application
+   * attaches.
+   */
+  hook(hook: DelayedJobHook | HookTransport): void;
+  /**
+   * Schedules a job to run once at a time.
+   * @throws {InvalidRunAtError} for a time that is not ISO 8601 with a zone.
+   * @throws {DeveloperError} `leyyo.delayed.no-store`, `leyyo.delayed.not-a-job`,
+   * `leyyo.delayed.invalid-time` (both or none of `runAt` and `delayMs`, a wrong `delayMs`),
+   * `leyyo.delayed.invalid-key`.
+   */
+  schedule<D>(job: DelayedJobClass<D>, input: ScheduleInput<D>): Promise<ScheduledJob>;
+  /**
+   * Gives a waiting job another time; a parked job waits again, with its tries back at 0.
+   * @throws {DelayedJobNotFoundError} when no job has the id.
+   * @throws {DelayedJobRunningError} when the job started.
+   * @throws {InvalidRunAtError} for a time that is not ISO 8601 with a zone.
+   */
+  reschedule(id: string, when: DelayedTime): Promise<void>;
+  /**
+   * Removes a job that has not started, parked ones too: `done`; `running` when it started (it
+   * finishes), `missing` when there is none.
+   */
+  cancel(id: string): Promise<ChangeOutcome>;
+  /** The job, or `undefined`. */
+  find(id: string): Promise<DelayedJobRecord | undefined>;
+  /**
+   * Claims the jobs due at `at` (now by default), at most a batch, and runs them; what the timer of
+   * the runner does every round, and what a test or a scheduled entry point calls.
+   */
+  runDue(at?: Date): Promise<DueRound>;
+  /** Opens the store and starts the runner's timer; done by the lifecycle (`DelayedHost`). */
+  start(): Promise<void>;
+  /** Stops the timer, aborts the running jobs' signals and waits for them. */
+  stop(): Promise<void>;
+  /** Whether a store was given. */
+  readonly isConfigured: boolean;
+  /** Only for tests: forgets the store, the hooks and the jobs, and stops the timer. */
+  $testReset(): void;
+}
+
+/** A try of a claimed job. */
+interface TryAttempt {
+  readonly store: DelayedStore;
+  readonly record: DelayedJobRecord;
+  readonly known: KnownJob;
+  /** The try, 1 for the first one. */
+  readonly number: number;
+  /** The time of the round that claimed it. */
+  readonly at: Date;
+}
+
+/** How a try ended, before it is written. */
+interface TryEnd {
+  readonly outcome: DelayedJobOutcome;
+  readonly reason?: string;
+  readonly error?: DelayedJobError;
+}
+
+const log = logger.named('leyyo.delayed.DelayedJobs');
+
+/** The longest wait before a failed job is tried again. */
+const MAX_RETRY_MS = 300_000;
+
+const emptyRound = (): Record<DelayedJobOutcome, number> => ({
+  ran: 0,
+  skipped: 0,
+  failed: 0,
+  parked: 0,
+  cancelled: 0,
+});
+
+class DelayedJobsImpl implements DelayedJobs {
+  private _store: DelayedStore | undefined;
+  private _isOpen = false;
+  private _isStarted = false;
+  private _timer: NodeJS.Timeout | undefined;
+  private _round: Promise<unknown> | undefined;
+  private readonly _running = new Set<AbortController>();
+  private readonly _hooks = new HookSet<DelayedJobHook>('delayed', '@leyyo/delayed');
+  /** The name of this pod in the claims. */
+  private readonly _owner = `${systemInfo.hostname}:${String(process.pid)}`;
+
+  get isConfigured(): boolean {
+    return this._store !== undefined;
+  }
+
+  use(store: DelayedStore): void {
+    if (this._store !== undefined || this._isStarted) {
+      throw new DeveloperError(
+        'leyyo.delayed.store-set',
+        'The store of delayed jobs is set already',
+        {
+          store: store.name,
+          current: this._store?.name,
+          hint: 'Delayed jobs wait in one store per process, given once before the application starts.',
+          fix: 'Call delayedJobs.use(store) once, in the setup of the application.',
+        },
+      );
+    }
+    this._store = store;
+  }
+
+  hook(hook: DelayedJobHook | HookTransport): void {
+    this._hooks.add(hook);
+  }
+
+  async schedule<D>(job: DelayedJobClass<D>, input: ScheduleInput<D>): Promise<ScheduledJob> {
+    const known = jobCatalog.know(job);
+    const runAt = inputTool.timeOf(input);
+    if (input.key?.trim() === '') {
+      throw new DeveloperError('leyyo.delayed.invalid-key', 'A key of a delayed job is not empty', {
+        job: known.id,
+        hint: 'A key makes a job one of its kind (one reminder per invoice); an empty key would make every job of the class the same one.',
+        fix: 'Give a key that names what the job is about, e.g. `invoice-reminder:${invoiceId}`, or leave it out.',
+      });
+    }
+    const store = await this._open();
+    const now = new Date();
+    const record: DelayedJobRecord = {
+      id: input.key === undefined ? jobIds.create() : jobIds.keyed(known.id, input.key),
+      job: known.id,
+      ...(input.key === undefined ? {} : { key: input.key }),
+      data: inputTool.jsonOf(input.data),
+      runAt: runAt.toISOString(),
+      createdAt: now.toISOString(),
+      attempt: 0,
+    };
+    const outcome = await store.add(record, input.onExists ?? 'keep', now);
+    if (outcome === 'kept') {
+      const waiting = await store.find(record.id);
+      return { id: record.id, outcome, runAt: waiting?.runAt ?? record.runAt };
+    }
+    return { id: record.id, outcome, runAt: record.runAt };
+  }
+
+  async reschedule(id: string, when: DelayedTime): Promise<void> {
+    const runAt = inputTool.timeOf(when);
+    const store = await this._open();
+    const outcome = await store.reschedule(id, runAt, new Date());
+    if (outcome === 'missing') {
+      throw new DelayedJobNotFoundError({ id });
+    }
+    if (outcome === 'running') {
+      throw new DelayedJobRunningError({ id });
+    }
+  }
+
+  async cancel(id: string): Promise<ChangeOutcome> {
+    const store = await this._open();
+    const found = await store.find(id);
+    const outcome = await store.cancel(id, new Date());
+    if (outcome === 'done' && found !== undefined) {
+      this._finished(found, found.attempt + 1, { outcome: 'cancelled' });
+    }
+    return outcome;
+  }
+
+  async find(id: string): Promise<DelayedJobRecord | undefined> {
+    const store = await this._open();
+    return store.find(id);
+  }
+
+  async runDue(at: Date = new Date()): Promise<DueRound> {
+    const store = await this._open();
+    const options = settings.get(DelayedSettings);
+    const round = emptyRound();
+    const claimed = await store.claimDue({
+      now: at,
+      limit: Math.max(1, options.batchSize),
+      owner: this._owner,
+      until: new Date(at.getTime() + Math.max(1, options.leaseMs)),
+    });
+    const queue = [...claimed];
+    const worker = async (): Promise<void> => {
+      for (let record = queue.shift(); record !== undefined; record = queue.shift()) {
+        const outcome = await this._try(store, record, at);
+        round[outcome]++;
+      }
+    };
+    const workers = Math.min(Math.max(1, options.concurrency), queue.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    return round;
+  }
+
+  async start(): Promise<void> {
+    if (this._isStarted) {
+      return;
+    }
+    if (this._store === undefined) {
+      if (registry.classesBy(delayedJobDef).length > 0) {
+        throw this._noStore();
+      }
+      return;
+    }
+    for (const cls of registry.classesBy(delayedJobDef)) {
+      jobCatalog.know(cls);
+    }
+    await this._open();
+    this._isStarted = true;
+    log.info('started', { store: this._store.name, jobs: jobCatalog.ids });
+    this._next(0);
+  }
+
+  async stop(): Promise<void> {
+    this._isStarted = false;
+    clearTimeout(this._timer);
+    this._timer = undefined;
+    for (const controller of this._running) {
+      controller.abort();
+    }
+    await this._round;
+  }
+
+  $testReset(): void {
+    clearTimeout(this._timer);
+    this._timer = undefined;
+    this._store = undefined;
+    this._isOpen = false;
+    this._isStarted = false;
+    this._round = undefined;
+    jobCatalog.clear();
+    this._running.clear();
+    this._hooks.$testReset();
+  }
+
+  /** Waits `ms` and runs a round; the next wait is 0 after a full batch, else the interval. */
+  private _next(ms: number): void {
+    if (!this._isStarted) {
+      return;
+    }
+    this._timer = setTimeout(() => {
+      const options = settings.get(DelayedSettings);
+      this._round = this.runDue()
+        .then((round) => {
+          const count = Object.values(round).reduce((sum, i) => sum + i, 0);
+          this._next(count >= Math.max(1, options.batchSize) ? 0 : options.intervalMs);
+        })
+        .catch((e: unknown) => {
+          log.warn('a round of delayed jobs failed; the next one tries again', e);
+          this._next(options.intervalMs);
+        });
+    }, ms);
+    this._timer.unref();
+  }
+
+  /** One try of a claimed job: its checks, its work, and what is written after. */
+  private async _try(
+    store: DelayedStore,
+    record: DelayedJobRecord,
+    at: Date,
+  ): Promise<DelayedJobOutcome> {
+    const attempt = record.attempt + 1;
+    const known = jobCatalog.findByName(record.job);
+    if (known === undefined) {
+      // A job of a version of the code that is gone or not deployed yet: parked, never spun.
+      const error = {
+        name: 'DeveloperError',
+        message: `No @DelayedJob class is known as ${record.job} in this process`,
+      };
+      log.error('a delayed job of an unknown class was parked', {
+        job: record.job,
+        jobId: record.id,
+      });
+      await store.park(record.id, this._owner, new Date(), { attempt, lastError: error });
+      this._finished(record, attempt, { outcome: 'parked', error });
+      return 'parked';
+    }
+    const controller = new AbortController();
+    this._running.add(controller);
+    const leaseMs = Math.max(1, settings.get(DelayedSettings).leaseMs);
+    const renew = setInterval(
+      () => {
+        void store
+          .extend(record.id, this._owner, new Date(Date.now() + leaseMs))
+          .then((isHeld) => {
+            if (!isHeld) {
+              log.warn('the claim of a running delayed job was lost', { jobId: record.id });
+              controller.abort();
+            }
+          })
+          .catch((e: unknown) => {
+            log.warn('the claim of a running delayed job was not held longer', e);
+          });
+      },
+      Math.max(1, Math.floor(leaseMs / 3)),
+    );
+    renew.unref();
+    try {
+      delayedMetrics.started(known.id, (Date.now() - Date.parse(record.runAt)) / 1000);
+      const ctx: DelayedJobContext = {
+        job: known.id,
+        jobId: record.id,
+        key: record.key,
+        attempt,
+        runAt: new Date(record.runAt),
+        data: record.data,
+        signal: controller.signal,
+      };
+      const end = await this._invoke(known, ctx);
+      return await this._write({ store, record, known, number: attempt, at }, end);
+    } finally {
+      clearInterval(renew);
+      this._running.delete(controller);
+    }
+  }
+
+  /** Asks the job's checks, then runs it; never throws. */
+  private async _invoke(known: KnownJob, ctx: DelayedJobContext): Promise<TryEnd> {
+    const prepare = (): void => {
+      messaging.setAll({
+        system: 'delayed',
+        destination: known.id,
+        messageId: ctx.jobId,
+        attempt: ctx.attempt,
+      });
+      callHandler.set('source', known.id);
+    };
+    const checked = await known.check.invoke(ctx, prepare);
+    if (!checked.ok) {
+      return { outcome: 'failed', error: this._errorOf(checked.error) };
+    }
+    if (typeof checked.body === 'string') {
+      return { outcome: 'skipped', reason: checked.body };
+    }
+    const result = await known.run.invoke(ctx, prepare);
+    return result.ok
+      ? { outcome: 'ran' }
+      : { outcome: 'failed', error: this._errorOf(result.error) };
+  }
+
+  /** Writes how a try ended: removed, tried again later or parked. */
+  private async _write(attempt: TryAttempt, end: TryEnd): Promise<DelayedJobOutcome> {
+    const { store, record, known, at } = attempt;
+    if (end.outcome !== 'failed' || end.error === undefined) {
+      await store.remove(record.id, this._owner);
+      this._finished(record, attempt.number, end);
+      return end.outcome;
+    }
+    const options = settings.get(DelayedSettings);
+    const maxAttempts = Math.max(1, known.options.maxAttempts ?? options.maxAttempts);
+    const failed = { attempt: attempt.number, lastError: end.error };
+    if (attempt.number >= maxAttempts) {
+      log.error('a delayed job failed its last try and was parked', {
+        job: known.id,
+        jobId: record.id,
+        attempt: attempt.number,
+        error: end.error,
+      });
+      await store.park(record.id, this._owner, new Date(), failed);
+      this._finished(record, attempt.number, { outcome: 'parked', error: end.error });
+      return 'parked';
+    }
+    const waitMs = retryTool.delayOf(
+      {
+        times: maxAttempts,
+        delayMs: Math.max(0, options.retryMs),
+        maxDelayMs: MAX_RETRY_MS,
+        jitter: 0.2,
+      },
+      attempt.number,
+    );
+    await store.retry(record.id, this._owner, new Date(at.getTime() + waitMs), failed);
+    this._finished(record, attempt.number, end);
+    return 'failed';
+  }
+
+  /** Counts a try that ended and tells the hooks, after the work and without waiting. */
+  private _finished(record: DelayedJobRecord, attempt: number, end: TryEnd): void {
+    delayedMetrics.finished(record.job, end.outcome);
+    if (this._hooks.isEmpty) {
+      return;
+    }
+    this._hooks.$leyyo.emit('finished', (): DelayedJobFinished => ({
+      job: record.job,
+      jobId: record.id,
+      ...(record.key === undefined ? {} : { key: record.key }),
+      outcome: end.outcome,
+      ...(end.reason === undefined ? {} : { reason: end.reason }),
+      attempt,
+      runAt: record.runAt,
+      at: new Date().toISOString(),
+      ...(end.error === undefined ? {} : { error: end.error }),
+    }));
+  }
+
+  /** The store, opened once. */
+  private async _open(): Promise<DelayedStore> {
+    const store = this._store;
+    if (store === undefined) {
+      throw this._noStore();
+    }
+    if (!this._isOpen) {
+      await store.open();
+      this._isOpen = true;
+    }
+    return store;
+  }
+
+  /** The kept form of an error. */
+  private _errorOf(e: unknown): DelayedJobError {
+    if (e instanceof BaseError || e instanceof Error) {
+      return { name: e.name, message: e.message };
+    }
+    return { name: typeof e, message: String(e) };
+  }
+
+  private _noStore(): DeveloperError {
+    return new DeveloperError('leyyo.delayed.no-store', 'Delayed jobs have no store', {
+      hint: 'Delayed jobs wait in a store the application attaches, so they survive restarts and run once across pods.',
+      fix: "import { sqlDelayedStore } from '@leyyo/delayed-sql';\ndelayedJobs.use(sqlDelayedStore('main'));\nIn a test: delayedJobs.use(memoryDelayedStore()) of @leyyo/delayed/testing.",
+    });
+  }
+}
+
+/** The delayed jobs of the process: `delayedJobs.schedule(InvoiceReminderJob, { ... })`. */
+export const delayedJobs: DelayedJobs = new DelayedJobsImpl();
+
+// Back to the start in a test: testResets.$testRun() of @leyyo/core.
+testResets.register('leyyo.delayed.delayedJobs', () => {
+  delayedJobs.$testReset();
+});

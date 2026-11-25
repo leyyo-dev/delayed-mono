@@ -1,0 +1,13 @@
+{
+  "leyyo.delayed.entity.SkipWhen": {
+    "any": "When one record is not as expected",
+    "all": "When no record is as expected"
+  },
+  "leyyo.delayed.entity.RecordSkipReason": {
+    "record-removed": "A record was removed",
+    "record-trashed": "A record is in the trash",
+    "record-changed": "A record was written since",
+    "record-moved-on": "A record left the expected values",
+    "records-gone": "No record is as expected"
+  }
+}

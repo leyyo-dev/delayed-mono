@@ -1,0 +1,28 @@
+{
+  "leyyo.delayed.DelayedJobOutcome": {
+    "ran": "Ran",
+    "skipped": "Skipped",
+    "failed": "Failed, tried again later",
+    "parked": "Parked after its last try",
+    "cancelled": "Cancelled"
+  },
+  "leyyo.delayed.ExistsPolicy": {
+    "keep": "Keep the waiting job",
+    "replace": "Replace the waiting job"
+  },
+  "leyyo.delayed.ChangeOutcome": {
+    "done": "Done",
+    "running": "Running, not changed",
+    "missing": "Not found"
+  },
+  "leyyo.delayed.AddOutcome": {
+    "added": "Added",
+    "kept": "Kept the waiting job",
+    "replaced": "Replaced the waiting job"
+  },
+  "leyyo.delayed.error": {
+    "DelayedJobNotFoundError": "Delayed job {{id}} was not found",
+    "DelayedJobRunningError": "Delayed job {{id}} is running and cannot be changed",
+    "InvalidRunAtError": "runAt is not an ISO 8601 time with a zone: {{value}}"
+  }
+}

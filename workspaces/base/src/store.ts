@@ -1,0 +1,102 @@
+import type { AddOutcome } from './add-outcome.ts';
+import type { ChangeOutcome } from './change-outcome.ts';
+import type { ExistsPolicy } from './exists-policy.ts';
+
+/** The error of the last failed try of a job, as it is kept. */
+export interface DelayedJobError {
+  /** The error's class name. */
+  readonly name: string;
+  readonly message: string;
+}
+
+/** A delayed job as a store keeps it. */
+export interface DelayedJobRecord {
+  /** A UUID: from the job and its key when it has one, the same on every pod; else a new one. */
+  readonly id: string;
+  /** The job's identity: its class's FQN. */
+  readonly job: string;
+  /** The key the job was scheduled with, if any. */
+  readonly key?: string;
+  /** The data of the job, as JSON gives it back. */
+  readonly data: unknown;
+  /**
+   * When it is due, ISO 8601 in UTC.
+   * @see ISO 8601
+   */
+  readonly runAt: string;
+  /** When it was scheduled, ISO 8601 in UTC. */
+  readonly createdAt: string;
+  /** The failed tries so far; 0 before the first. */
+  readonly attempt: number;
+  /** The pod that runs it now; set with `claimedUntil`. */
+  readonly claimedBy?: string;
+  /** Until when the claim holds, ISO 8601 in UTC; a claim that passed it holds nothing. */
+  readonly claimedUntil?: string;
+  /** When it was parked after its last try, ISO 8601 in UTC; a parked job is never due. */
+  readonly parkedAt?: string;
+  /** The error of its last failed try. */
+  readonly lastError?: DelayedJobError;
+}
+
+/** What `claimDue` claims. */
+export interface ClaimDueOptions {
+  /** Jobs due at or before it, by `runAt`, the oldest first. */
+  readonly now: Date;
+  /** At most this many. */
+  readonly limit: number;
+  /** The pod that claims them. */
+  readonly owner: string;
+  /** Until when the claims hold. */
+  readonly until: Date;
+}
+
+/** What a failed try leaves: the next try, or parking. */
+export interface FailedTry {
+  /** The failed tries, this one included. */
+  readonly attempt: number;
+  readonly lastError: DelayedJobError;
+}
+
+/**
+ * Where delayed jobs wait. The application attaches one (`@leyyo/delayed-sql`,
+ * `@leyyo/delayed-document`); a memory store for tests is in `@leyyo/delayed/testing`. Every
+ * method that changes a job is atomic for it, also across pods: of two pods that claim a job at the
+ * same time, one gets it.
+ *
+ * A job is **running** while its claim holds (`claimedUntil` after now); a claim that passed holds
+ * nothing, so another pod may claim the job again.
+ */
+export interface DelayedStore {
+  /** For logs: `memory`, `sql:billing`. */
+  readonly name: string;
+  /** Resolves what the store is plugged into and checks it; called once, before the first use. */
+  open(): Promise<void>;
+  /**
+   * Adds the job. When a job with its id is there (a key used again), `keep` leaves it and
+   * `replace` writes the new `runAt` and `data` into it and clears its tries, its park and its
+   * error; a running job is always kept.
+   */
+  add(record: DelayedJobRecord, policy: ExistsPolicy, now: Date): Promise<AddOutcome>;
+  /** The job, or `undefined`. */
+  find(id: string): Promise<DelayedJobRecord | undefined>;
+  /** Removes the job unless it is running; a parked job is removed too. */
+  cancel(id: string, now: Date): Promise<ChangeOutcome>;
+  /**
+   * Gives the job another `runAt` unless it is running; a parked job is waiting again, with its
+   * tries back at 0.
+   */
+  reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome>;
+  /**
+   * Claims the due jobs for `owner`: not parked, `runAt` at or before `now`, not running; the
+   * oldest first, at most `limit`. Gives them as claimed.
+   */
+  claimDue(options: ClaimDueOptions): Promise<readonly DelayedJobRecord[]>;
+  /** Holds the claim longer; `false` when `owner` does not hold it any more. */
+  extend(id: string, owner: string, until: Date): Promise<boolean>;
+  /** A failed try that is tried again: the new `runAt`, the tries and the error; frees the claim. */
+  retry(id: string, owner: string, runAt: Date, failed: FailedTry): Promise<void>;
+  /** A failed last try: parks the job with its tries and error; frees the claim. */
+  park(id: string, owner: string, parkedAt: Date, failed: FailedTry): Promise<void>;
+  /** Removes a job that ran or was skipped; only while `owner` holds its claim. */
+  remove(id: string, owner: string): Promise<void>;
+}

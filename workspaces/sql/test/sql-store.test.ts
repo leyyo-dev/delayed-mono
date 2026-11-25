@@ -1,0 +1,156 @@
+import { afterEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { sqls, type SqlBase, type SqlServerOptions } from '@leyyo/sql';
+import { NewsqlCockroachdb } from '@leyyo/newsql-cockroachdb';
+import { NewsqlTidb } from '@leyyo/newsql-tidb';
+import { NewsqlYugabytedb } from '@leyyo/newsql-yugabytedb';
+import { SqlMssql } from '@leyyo/sql-mssql';
+import { SqlMysql } from '@leyyo/sql-mysql';
+import { SqlOracle } from '@leyyo/sql-oracle';
+import { SqlPostgres } from '@leyyo/sql-postgres';
+import { SqlSqlite } from '@leyyo/sql-sqlite';
+import { delayedStoreSuite } from '@leyyo/delayed/testing';
+import { sqlDelayedStore } from '@leyyo/delayed-sql';
+import { testMatch, testTool } from '@leyyo/core/testing';
+
+afterEach(async () => {
+  for (const db of sqls.list()) {
+    await db.close();
+  }
+  sqls.$testReset();
+});
+
+let count = 0;
+const sqlite = async (): Promise<SqlSqlite> => {
+  count++;
+  const db = SqlSqlite.create(`delayed-${String(count)}`)
+    .configure({ file: ':memory:' })
+    .attach();
+  await db.connect();
+  return db;
+};
+
+// SQLite runs in memory, so the shared suite always runs.
+delayedStoreSuite('sqlite', async () => {
+  const store = sqlDelayedStore(await sqlite(), { shouldCreateTables: true });
+  await store.open();
+  return store;
+});
+
+/** A database of the container catalog: its driver, its env prefix and its default port. */
+interface ServerCase {
+  readonly name: string;
+  readonly prefix: string;
+  readonly port: number;
+  readonly database: string;
+  readonly attach: (name: string, options: SqlServerOptions) => SqlBase;
+}
+
+// Each database runs when its `{PREFIX}_HOST` is set, with the other keys of its driver (dsr.7.1);
+// the table is dropped before each test.
+const SERVERS: readonly ServerCase[] = [
+  {
+    name: 'postgres',
+    prefix: 'SQL_POSTGRES',
+    port: 5432,
+    database: 'leyyo_test',
+    attach: (n, o) => SqlPostgres.create(n).configure(o).attach(),
+  },
+  {
+    name: 'mysql',
+    prefix: 'SQL_MYSQL',
+    port: 3306,
+    database: 'leyyo_test',
+    attach: (n, o) => SqlMysql.create(n).configure(o).attach(),
+  },
+  {
+    name: 'mssql',
+    prefix: 'SQL_MSSQL',
+    port: 1433,
+    database: 'master', // The container's certificate is self-signed.
+    attach: (n, o) =>
+      SqlMssql.create(n)
+        .configure(o)
+        .native({ options: { trustServerCertificate: true } })
+        .attach(),
+  },
+  {
+    name: 'oracle',
+    prefix: 'SQL_ORACLE',
+    port: 1521,
+    database: 'FREEPDB1',
+    attach: (n, o) => SqlOracle.create(n).configure(o).attach(),
+  },
+  {
+    name: 'cockroachdb',
+    prefix: 'NEWSQL_COCKROACHDB',
+    port: 26257,
+    database: 'defaultdb',
+    attach: (n, o) => NewsqlCockroachdb.create(n).configure(o).attach(),
+  },
+  {
+    name: 'yugabytedb',
+    prefix: 'NEWSQL_YUGABYTEDB',
+    port: 5433,
+    database: 'yugabyte',
+    attach: (n, o) => NewsqlYugabytedb.create(n).configure(o).attach(),
+  },
+  {
+    name: 'tidb',
+    prefix: 'NEWSQL_TIDB',
+    port: 4000,
+    database: 'test',
+    attach: (n, o) => NewsqlTidb.create(n).configure(o).attach(),
+  },
+];
+
+for (const server of SERVERS) {
+  const env = testTool.envOf(server.prefix);
+  const host = env['host'];
+  if (host === undefined) {
+    continue;
+  }
+  delayedStoreSuite(server.name, async () => {
+    count++;
+    const db = server.attach(`delayed-${server.name}-${String(count)}`, {
+      host,
+      port: Number(env['port'] ?? server.port),
+      database: env['database'] ?? server.database,
+      user: env['user'] ?? '',
+      ...(env['password'] === undefined ? {} : { password: env['password'] }),
+    });
+    await db.connect();
+    try {
+      await db.execute('DROP TABLE delayed_jobs');
+    } catch {
+      // Not there yet.
+    }
+    const store = sqlDelayedStore(db, { shouldCreateTables: true });
+    await store.open();
+    return store;
+  });
+}
+
+describe('opening', () => {
+  test('[delayed-t38] finds the connection by its name', async () => {
+    await sqlite();
+    const store = sqlDelayedStore(`delayed-${String(count)}`, { shouldCreateTables: true });
+    await store.open();
+    assert.equal(store.name, `sql:delayed-${String(count)}`);
+  });
+
+  test('[delayed-t39] a missing table stops the start unless it may be created', async () => {
+    const store = sqlDelayedStore(await sqlite());
+    await assert.rejects(
+      store.open(),
+      testMatch.error({ code: 'leyyo.delayed.sql.missing-table' }),
+    );
+  });
+
+  test('[delayed-t40] an unknown connection name is a developer error', async () => {
+    await assert.rejects(
+      sqlDelayedStore('nope').open(),
+      testMatch.error({ code: 'leyyo.delayed.sql.not-found' }),
+    );
+  });
+});

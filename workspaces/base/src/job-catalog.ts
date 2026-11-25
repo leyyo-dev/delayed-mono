@@ -1,0 +1,97 @@
+import {
+  compileHandler,
+  DeveloperError,
+  nameOf,
+  registry,
+  type AnyClass,
+  type HandlerPlan,
+} from '@leyyo/core';
+import { BaseDelayedJob, delayedJobDef, type DelayedJobOptions } from './job.ts';
+
+/** A job class the engine knows, compiled once. */
+export interface KnownJob {
+  readonly id: string;
+  readonly cls: AnyClass;
+  readonly options: DelayedJobOptions;
+  readonly run: HandlerPlan;
+  readonly check: HandlerPlan;
+}
+
+/** The job classes the engine knows, by their FQN. */
+export interface JobCatalog {
+  /**
+   * The job class, compiled the first time.
+   * @throws {DeveloperError} `leyyo.delayed.not-a-job`, `leyyo.delayed.duplicate-job`.
+   */
+  know(cls: AnyClass): KnownJob;
+  /** A job by its FQN: compiled already, or found among the classes of `@DelayedJob`. */
+  findByName(id: string): KnownJob | undefined;
+  /** The FQNs of the compiled jobs. */
+  readonly ids: readonly string[];
+  /** Forgets the compiled jobs. */
+  clear(): void;
+}
+
+class JobCatalogImpl implements JobCatalog {
+  private readonly _jobs = new Map<string, KnownJob>();
+
+  get ids(): readonly string[] {
+    return [...this._jobs.keys()];
+  }
+
+  clear(): void {
+    this._jobs.clear();
+  }
+
+  know(cls: AnyClass): KnownJob {
+    const id = nameOf(cls);
+    const known = this._jobs.get(id);
+    if (known !== undefined) {
+      if (known.cls !== cls) {
+        throw new DeveloperError(
+          'leyyo.delayed.duplicate-job',
+          `Two delayed jobs are known as ${id}; give one of them an @Fqn`,
+          {
+            job: id,
+            hint: "A delayed job is stored under its class's FQN, so two classes cannot share one.",
+            fix: "Give one of the classes its own FQN with @Fqn('<another fqn>') above @DelayedJob(...), or rename it.",
+          },
+        );
+      }
+      return known;
+    }
+    if (!registry.has(cls, delayedJobDef) || !(cls.prototype instanceof BaseDelayedJob)) {
+      throw new DeveloperError(
+        'leyyo.delayed.not-a-job',
+        `${cls.name} is not a delayed job; it needs @DelayedJob() and to extend BaseDelayedJob`,
+        {
+          target: cls.name,
+          hint: 'Only a class of @DelayedJob that extends BaseDelayedJob can be scheduled; the runner calls its run(ctx).',
+          fix: `@DelayedJob()\nclass ${cls.name} extends BaseDelayedJob<Data> {\n  override async run(ctx: DelayedJobContext<Data>) { ... }\n}`,
+        },
+      );
+    }
+    const [host] = registry.decoratorsOf(cls, { def: delayedJobDef });
+    const compiled: KnownJob = {
+      id,
+      cls,
+      options: (host?.options as DelayedJobOptions | undefined) ?? {},
+      run: compileHandler(cls, 'run'),
+      check: compileHandler(cls, 'findSkipReason'),
+    };
+    this._jobs.set(id, compiled);
+    return compiled;
+  }
+
+  findByName(id: string): KnownJob | undefined {
+    const known = this._jobs.get(id);
+    if (known !== undefined) {
+      return known;
+    }
+    const cls = registry.classesBy(delayedJobDef).find((i) => nameOf(i) === id);
+    return cls === undefined ? undefined : this.know(cls);
+  }
+}
+
+/** The job classes of the process; not exported from the package. */
+export const jobCatalog: JobCatalog = new JobCatalogImpl();

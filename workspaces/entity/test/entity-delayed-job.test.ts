@@ -1,0 +1,177 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { DeveloperError, Field } from '@leyyo/core';
+import { cache } from '@leyyo/cache';
+import {
+  delayedJobs,
+  DelayedJob,
+  type DelayedJobContext,
+  type DelayedJobFinished,
+} from '@leyyo/delayed';
+import { memoryDelayedStore } from '@leyyo/delayed/testing';
+import { EntityDelayedJob, recordTies, type TiedJobData } from '@leyyo/delayed-entity';
+import { Entity, entityContext, entityStores, repositories, type Repo } from '@leyyo/entity';
+import { MemoryEntityStore, repoOf } from '@leyyo/entity/testing';
+
+@Entity('test.billing.Invoice')
+class Invoice {
+  @Field('leyyo.core.PlainText') id!: string;
+  @Field('leyyo.core.PlainText') status!: string;
+}
+
+@Entity('test.billing.Unkept')
+class Unkept {
+  @Field('leyyo.core.PlainText') id!: string;
+}
+
+type ReminderData = { readonly note: string } & TiedJobData;
+
+const ran: string[] = [];
+
+@DelayedJob()
+class InvoiceReminderJob extends EntityDelayedJob<ReminderData> {
+  override run(ctx: DelayedJobContext<ReminderData>): Promise<void> {
+    ran.push(ctx.data.note);
+    return Promise.resolve();
+  }
+}
+
+const HOUR = 3_600_000;
+const later = (ms: number): Date => new Date(Date.now() + ms);
+const finished: DelayedJobFinished[] = [];
+let invoices: Repo;
+let count = 0;
+
+/** A new invoice, with its id. */
+const invoice = async (status = 'sent'): Promise<string> => {
+  count++;
+  const id = `inv-${String(count)}`;
+  await invoices.insert({ id, status });
+  return id;
+};
+
+/** Schedules a reminder in an hour, tied to the records. */
+const remind = (data: Omit<ReminderData, 'note'>): Promise<{ id: string }> =>
+  delayedJobs.schedule(InvoiceReminderJob, { delayMs: HOUR, data: { note: 'remind', ...data } });
+
+/** Runs the jobs due in two hours and gives what the hooks heard. */
+const runLater = async (): Promise<DelayedJobFinished | undefined> => {
+  await delayedJobs.runDue(later(2 * HOUR));
+  for (let index = 0; index < 50 && finished.length === 0; index++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return finished[0];
+};
+
+beforeAll(async () => {
+  await MemoryEntityStore.create().attach().connect();
+  entityContext.use({ client: () => 'billing-web', user: () => 'ayse' });
+  invoices = repoOf(Invoice, { collection: 'invoices', ids: 'given' });
+});
+
+beforeEach(() => {
+  delayedJobs.use(memoryDelayedStore());
+  delayedJobs.hook({ finished: (e) => void finished.push(e) });
+});
+
+afterEach(() => {
+  delayedJobs.$testReset();
+  ran.length = 0;
+  finished.length = 0;
+});
+
+afterAll(() => {
+  entityStores.$testReset();
+  cache.$testReset();
+  repositories.$testReset();
+  entityContext.$testReset();
+});
+
+describe('jobs tied to records', () => {
+  test('[delayed-t49] runs while its record is live and as expected', async () => {
+    const id = await invoice();
+    await remind({ records: [recordTies.of(Invoice, id, { field: 'status', values: ['sent'] })] });
+    assert.equal((await runLater())?.outcome, 'ran');
+    assert.deepEqual(ran, ['remind']);
+  });
+
+  test('[delayed-t50] is skipped for good when its record is in the trash at its time, also after a recover', async () => {
+    const id = await invoice();
+    const scheduled = await remind({ records: [recordTies.of(Invoice, id)] });
+    const trashId = await invoices.trash(id);
+    const event = await runLater();
+    assert.equal(event?.outcome, 'skipped');
+    assert.equal(event.reason, 'record-trashed');
+    await invoices.recover(trashId);
+    assert.equal(await delayedJobs.find(scheduled.id), undefined);
+    assert.deepEqual(ran, []);
+  });
+
+  test('[delayed-t51] runs when its record was recovered before its time', async () => {
+    const id = await invoice();
+    await remind({ records: [recordTies.of(Invoice, id)] });
+    await invoices.recover(await invoices.trash(id));
+    assert.equal((await runLater())?.outcome, 'ran');
+  });
+
+  test('[delayed-t52] is skipped when its record was removed for good', async () => {
+    const id = await invoice();
+    await remind({ records: [recordTies.of(Invoice, id)] });
+    await invoices.remove(id);
+    assert.equal((await runLater())?.reason, 'record-removed');
+  });
+
+  test('[delayed-t53] is skipped when its record moved on from the expected values or was written since', async () => {
+    const moved = await invoice();
+    await remind({
+      records: [recordTies.of(Invoice, moved, { field: 'status', values: ['sent'] })],
+    });
+    await invoices.update(moved, { status: 'paid' });
+    assert.equal((await runLater())?.reason, 'record-moved-on');
+    finished.length = 0;
+    const written = await invoice();
+    const state = await invoices.stateIn({}, written);
+    assert.ok(state);
+    await remind({ records: [recordTies.of(Invoice, written, { revision: state.revision })] });
+    await invoices.update(written, { status: 'overdue' });
+    assert.equal((await runLater())?.reason, 'record-changed');
+  });
+
+  test('[delayed-t54] with skipWhen all, runs while one record is left and is skipped when none is', async () => {
+    const a = await invoice();
+    const b = await invoice();
+    await remind({
+      records: [recordTies.of(Invoice, a), recordTies.of(Invoice, b)],
+      skipWhen: 'all',
+    });
+    await invoices.remove(a);
+    assert.equal((await runLater())?.outcome, 'ran');
+    finished.length = 0;
+    const c = await invoice();
+    const d = await invoice();
+    await remind({
+      records: [recordTies.of(Invoice, c), recordTies.of(Invoice, d)],
+      skipWhen: 'all',
+    });
+    await invoices.remove(c);
+    await invoices.trash(d);
+    assert.equal((await runLater())?.reason, 'records-gone');
+  });
+
+  test('[delayed-t55] a tie needs a repository of the entity, and a field with its values', () => {
+    assert.throws(
+      () => recordTies.of(Unkept, 'x'),
+      (e: unknown) =>
+        e instanceof DeveloperError && e.code === 'leyyo.delayed.entity.no-repository',
+    );
+    assert.throws(
+      () => recordTies.of(Invoice, 'x', { field: 'status' }),
+      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.delayed.entity.invalid-tie',
+    );
+  });
+
+  test('[delayed-t56] a job without records runs', async () => {
+    await remind({ records: [] });
+    assert.equal((await runLater())?.outcome, 'ran');
+  });
+});

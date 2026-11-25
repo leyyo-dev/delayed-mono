@@ -1,0 +1,267 @@
+import { afterEach, beforeEach, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { BadRequestError, DeveloperError, nameOf } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
+import {
+  BaseDelayedJob,
+  DelayedJob,
+  DelayedJobNotFoundError,
+  DelayedJobRunningError,
+  delayedJobs,
+  InvalidRunAtError,
+  type DelayedJobContext,
+  type DelayedJobFinished,
+} from '@leyyo/delayed';
+import { memoryDelayedStore } from '@leyyo/delayed/testing';
+
+const ran: string[] = [];
+const contexts: DelayedJobContext<{ name: string }>[] = [];
+
+@DelayedJob({ description: 'Greets someone' })
+class GreetJob extends BaseDelayedJob<{ name: string }> {
+  override run(ctx: DelayedJobContext<{ name: string }>): Promise<void> {
+    ran.push(ctx.data.name);
+    contexts.push(ctx);
+    return Promise.resolve();
+  }
+
+  override findSkipReason(ctx: DelayedJobContext<{ name: string }>): Promise<string | undefined> {
+    return Promise.resolve(ctx.data.name === 'gone' ? 'record-gone' : undefined);
+  }
+}
+
+@DelayedJob({ maxAttempts: 2 })
+class FailingJob extends BaseDelayedJob<{ n: number }> {
+  override run(): Promise<void> {
+    return Promise.reject(new BadRequestError('Not now'));
+  }
+}
+
+class NotAJob extends BaseDelayedJob {}
+
+const HOUR = 3_600_000;
+const finished: DelayedJobFinished[] = [];
+const later = (ms: number): Date => new Date(Date.now() + ms);
+
+beforeEach(() => {
+  delayedJobs.use(memoryDelayedStore());
+  delayedJobs.hook({ finished: (e) => void finished.push(e) });
+});
+
+afterEach(() => {
+  delayedJobs.$testReset();
+  ran.length = 0;
+  contexts.length = 0;
+  finished.length = 0;
+});
+
+/** Waits until the hooks heard `count` events; they are sent without waiting. */
+const heard = async (count: number): Promise<void> => {
+  for (let index = 0; index < 50 && finished.length < count; index++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
+
+describe('delayed jobs', () => {
+  test('[delayed-t21] runs a job at its time, not before, with its context, and removes it', async () => {
+    const scheduled = await delayedJobs.schedule(GreetJob, {
+      delayMs: 3 * HOUR,
+      data: { name: 'ada' },
+    });
+    assert.equal(scheduled.outcome, 'added');
+    assert.deepEqual(await delayedJobs.runDue(later(HOUR)), {
+      ran: 0,
+      skipped: 0,
+      failed: 0,
+      parked: 0,
+      cancelled: 0,
+    });
+    const round = await delayedJobs.runDue(later(3 * HOUR + 1000));
+    assert.equal(round.ran, 1);
+    assert.deepEqual(ran, ['ada']);
+    const [ctx] = contexts;
+    assert.equal(ctx?.jobId, scheduled.id);
+    assert.equal(ctx.attempt, 1);
+    assert.equal(ctx.runAt.toISOString(), scheduled.runAt);
+    assert.equal(ctx.job, nameOf(GreetJob));
+    assert.equal(await delayedJobs.find(scheduled.id), undefined);
+  });
+
+  test('[delayed-t22] takes runAt only as ISO 8601 with a zone, and one of runAt and delayMs', async () => {
+    const at = await delayedJobs.schedule(GreetJob, {
+      runAt: '2026-11-26T12:00:00+03:00',
+      data: { name: 'x' },
+    });
+    assert.equal(at.runAt, '2026-11-26T09:00:00.000Z');
+    for (const runAt of ['2026-11-26T12:00:00', 'tomorrow', '2026-13-45T00:00:00Z']) {
+      const error = await testTool.rejectionOf(
+        delayedJobs.schedule(GreetJob, { runAt, data: { name: 'x' } }),
+      );
+      assert.ok(error instanceof InvalidRunAtError, runAt);
+    }
+    const both = await testTool.rejectionOf(
+      delayedJobs.schedule(GreetJob, {
+        runAt: '2026-11-26T12:00:00Z',
+        delayMs: 1,
+        data: { name: 'x' },
+      } as never),
+    );
+    assert.equal((both as DeveloperError).code, 'leyyo.delayed.invalid-time');
+    const negative = await testTool.rejectionOf(
+      delayedJobs.schedule(GreetJob, { delayMs: -1, data: { name: 'x' } }),
+    );
+    assert.equal((negative as DeveloperError).code, 'leyyo.delayed.invalid-time');
+  });
+
+  test('[delayed-t23] a key gives one job per key on every pod: kept by default, replaced on demand', async () => {
+    const first = await delayedJobs.schedule(GreetJob, {
+      delayMs: HOUR,
+      data: { name: 'a' },
+      key: 'invoice:1',
+    });
+    const kept = await delayedJobs.schedule(GreetJob, {
+      delayMs: 2 * HOUR,
+      data: { name: 'b' },
+      key: 'invoice:1',
+    });
+    assert.equal(kept.id, first.id);
+    assert.equal(kept.outcome, 'kept');
+    assert.equal(kept.runAt, first.runAt);
+    const replaced = await delayedJobs.schedule(GreetJob, {
+      delayMs: 2 * HOUR,
+      data: { name: 'c' },
+      key: 'invoice:1',
+      onExists: 'replace',
+    });
+    assert.equal(replaced.outcome, 'replaced');
+    assert.deepEqual((await delayedJobs.find(first.id))?.data, { name: 'c' });
+    const empty = await testTool.rejectionOf(
+      delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' }, key: ' ' }),
+    );
+    assert.equal((empty as DeveloperError).code, 'leyyo.delayed.invalid-key');
+  });
+
+  test('[delayed-t24] skips a job its check refuses, for good, and tells the hooks why', async () => {
+    const scheduled = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'gone' } });
+    const round = await delayedJobs.runDue(later(1000));
+    assert.equal(round.skipped, 1);
+    assert.deepEqual(ran, []);
+    assert.equal(await delayedJobs.find(scheduled.id), undefined);
+    await heard(1);
+    assert.equal(finished[0]?.outcome, 'skipped');
+    assert.equal(finished[0].reason, 'record-gone');
+    assert.equal(finished[0].jobId, scheduled.id);
+  });
+
+  test('[delayed-t25] tries a failed job again later, then parks it after its last try', async () => {
+    const scheduled = await delayedJobs.schedule(FailingJob, { delayMs: 0, data: { n: 1 } });
+    const first = await delayedJobs.runDue(later(1000));
+    assert.equal(first.failed, 1);
+    const waiting = await delayedJobs.find(scheduled.id);
+    assert.equal(waiting?.attempt, 1);
+    assert.equal(waiting.lastError?.name, 'BadRequestError');
+    assert.equal(waiting.claimedBy, undefined);
+    assert.ok(Date.parse(waiting.runAt) > Date.now());
+    const second = await delayedJobs.runDue(later(HOUR));
+    assert.equal(second.parked, 1);
+    const parked = await delayedJobs.find(scheduled.id);
+    assert.equal(parked?.attempt, 2);
+    assert.notEqual(parked.parkedAt, undefined);
+    assert.equal((await delayedJobs.runDue(later(10 * HOUR))).parked, 0);
+  });
+
+  test('[delayed-t26] a parked job waits again after a reschedule, with its tries back at 0', async () => {
+    const scheduled = await delayedJobs.schedule(FailingJob, { delayMs: 0, data: { n: 1 } });
+    await delayedJobs.runDue(later(1000));
+    await delayedJobs.runDue(later(HOUR));
+    await delayedJobs.reschedule(scheduled.id, { delayMs: 0 });
+    const again = await delayedJobs.find(scheduled.id);
+    assert.equal(again?.parkedAt, undefined);
+    assert.equal(again?.attempt, 0);
+  });
+
+  test('[delayed-t27] cancels a waiting job, so it never runs, and tells the hooks', async () => {
+    const scheduled = await delayedJobs.schedule(GreetJob, { delayMs: HOUR, data: { name: 'x' } });
+    assert.equal(await delayedJobs.cancel(scheduled.id), 'done');
+    assert.equal(await delayedJobs.cancel(scheduled.id), 'missing');
+    assert.equal((await delayedJobs.runDue(later(2 * HOUR))).ran, 0);
+    assert.deepEqual(ran, []);
+    await heard(1);
+    assert.equal(finished[0]?.outcome, 'cancelled');
+  });
+
+  test('[delayed-t28] refuses to change a job that is not there', async () => {
+    const error = await testTool.rejectionOf(delayedJobs.reschedule('nope', { delayMs: 1 }));
+    assert.ok(error instanceof DelayedJobNotFoundError);
+  });
+
+  test('[delayed-t29] refuses to move or cancel a job while it runs', async () => {
+    const store = memoryDelayedStore();
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    const scheduled = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' } });
+    // Claimed by another pod: running until its claim ends.
+    await store.claimDue({ now: later(1000), limit: 1, owner: 'other', until: later(HOUR) });
+    const moved = await testTool.rejectionOf(delayedJobs.reschedule(scheduled.id, { delayMs: 1 }));
+    assert.ok(moved instanceof DelayedJobRunningError);
+    assert.equal(await delayedJobs.cancel(scheduled.id), 'running');
+  });
+
+  test('[delayed-t30] refuses a class that is not a delayed job, and works only with a store', async () => {
+    const error = await testTool.rejectionOf(
+      delayedJobs.schedule(NotAJob, { delayMs: 0, data: undefined }),
+    );
+    assert.equal((error as DeveloperError).code, 'leyyo.delayed.not-a-job');
+    delayedJobs.$testReset();
+    const noStore = await testTool.rejectionOf(
+      delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' } }),
+    );
+    assert.equal((noStore as DeveloperError).code, 'leyyo.delayed.no-store');
+  });
+
+  test('[delayed-t31] takes one store only', () => {
+    assert.throws(
+      () => {
+        delayedJobs.use(memoryDelayedStore());
+      },
+      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.delayed.store-set',
+    );
+  });
+
+  test('[delayed-t32] parks a job of a class this process does not know', async () => {
+    const store = memoryDelayedStore();
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    await store.add(
+      {
+        id: 'old',
+        job: 'gone.OldJob',
+        data: null,
+        runAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        attempt: 0,
+      },
+      'keep',
+      new Date(),
+    );
+    const round = await delayedJobs.runDue(later(1000));
+    assert.equal(round.parked, 1);
+    assert.equal((await store.find('old'))?.lastError?.name, 'DeveloperError');
+  });
+
+  test('[delayed-t33] the runner runs due jobs on its own once started, and stops', async () => {
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'timed' } });
+    await delayedJobs.start();
+    for (let index = 0; index < 50 && ran.length === 0; index++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await delayedJobs.stop();
+    assert.deepEqual(ran, ['timed']);
+  });
+
+  test('[delayed-t34] refuses to start without a store while job classes exist', async () => {
+    delayedJobs.$testReset();
+    const error = await testTool.rejectionOf(delayedJobs.start());
+    assert.equal((error as DeveloperError).code, 'leyyo.delayed.no-store');
+  });
+});

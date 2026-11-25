@@ -1,0 +1,170 @@
+import { DeveloperError, logger, type AnyClass } from '@leyyo/core';
+import { repositories, type EntityIsolation } from '@leyyo/entity';
+import type { RecordSkipReason } from './record-skip-reason.ts';
+import type { SkipWhen } from './skip-when.ts';
+
+/** What a job expects of a record besides being live. */
+export interface TieExpectation {
+  /** The record's revision when the job was scheduled: any later write skips the job. */
+  readonly revision?: number;
+  /** A field of the record (a dotted path) and the values it may have; another value skips the job. */
+  readonly field?: string;
+  readonly values?: readonly unknown[];
+}
+
+/** A record a job is tied to, as the job's data keeps it (JSON). */
+export interface RecordTie extends TieExpectation {
+  /** The entity's FQN. */
+  readonly entity: string;
+  readonly id: string;
+  /** The isolation values of the record, for an isolated entity. */
+  readonly isolation?: EntityIsolation;
+}
+
+/** The data of a job tied to records: its own fields, its records and when it is skipped. */
+export interface TiedJobData {
+  readonly records: readonly RecordTie[];
+  /** `any` by default. */
+  readonly skipWhen?: SkipWhen;
+}
+
+/** What `recordTies.of` takes besides the class and the id. */
+export interface TieOptions extends TieExpectation {
+  readonly isolation?: EntityIsolation;
+}
+
+/** Ties delayed jobs to records of `@leyyo/entity` and checks them before a job runs. */
+export interface RecordTies {
+  /**
+   * A tie to the record of an entity class with a repository in this service:
+   * `recordTies.of(Invoice, invoice.id, { field: 'status', values: ['sent'] })`.
+   * @throws {DeveloperError} `leyyo.delayed.entity.no-repository`,
+   * `leyyo.delayed.entity.invalid-tie`.
+   */
+  of(entity: AnyClass, id: string, options?: TieOptions): RecordTie;
+  /**
+   * Why the job is skipped, or `undefined` when it runs: with `skipWhen: 'any'` the reason of the
+   * first record that is not as expected, with `'all'` `records-gone` when none is. A record is
+   * read from the store past the cache. A job without records runs.
+   * @throws {DeveloperError} `leyyo.delayed.entity.no-repository` for an entity this service has
+   * no repository of (the try fails, and the job is parked after its last try).
+   */
+  check(data: TiedJobData): Promise<RecordSkipReason | undefined>;
+}
+
+const log = logger.named('leyyo.delayed.entity.RecordTies');
+
+/** The value at a dotted path of a record. */
+const valueAt = (record: unknown, path: string): unknown =>
+  path
+    .split('.')
+    .reduce<unknown>(
+      (value, part) =>
+        value !== null && typeof value === 'object'
+          ? (value as Record<string, unknown>)[part]
+          : undefined,
+      record,
+    );
+
+/** Whether two JSON values are equal. */
+const isSame = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+class RecordTiesImpl implements RecordTies {
+  of(entity: AnyClass, id: string, options: TieOptions = {}): RecordTie {
+    const repo = repositories.find(entity);
+    if (repo === undefined) {
+      throw this._noRepository(entity.name);
+    }
+    if ((options.field === undefined) !== (options.values === undefined)) {
+      throw new DeveloperError(
+        'leyyo.delayed.entity.invalid-tie',
+        'A tie expects a field together with its values',
+        {
+          entity: repo.definition.fqn,
+          id,
+          hint: 'A field of the record is checked against the values it may have; one without the other checks nothing.',
+          fix: "recordTies.of(Invoice, id, { field: 'status', values: ['sent'] }), or neither.",
+        },
+      );
+    }
+    return {
+      entity: repo.definition.fqn,
+      id,
+      ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
+      ...(options.revision === undefined ? {} : { revision: options.revision }),
+      ...(options.field === undefined ? {} : { field: options.field, values: options.values }),
+    };
+  }
+
+  async check(data: TiedJobData): Promise<RecordSkipReason | undefined> {
+    if (data.records.length === 0) {
+      return undefined;
+    }
+    let first: RecordSkipReason | undefined;
+    for (const tie of data.records) {
+      const reason = await this._checkOne(tie);
+      if (reason === undefined) {
+        if (data.skipWhen === 'all') {
+          return undefined;
+        }
+        continue;
+      }
+      log.debug('a record of a delayed job is not as expected', {
+        entity: tie.entity,
+        id: tie.id,
+        reason,
+      });
+      if (data.skipWhen !== 'all') {
+        return reason;
+      }
+      first ??= reason;
+    }
+    return data.skipWhen === 'all' ? 'records-gone' : first;
+  }
+
+  /** Why one record is not as expected, or `undefined` when it is. */
+  private async _checkOne(tie: RecordTie): Promise<RecordSkipReason | undefined> {
+    const repo = repositories.findByFqn(tie.entity);
+    if (repo === undefined) {
+      throw this._noRepository(tie.entity);
+    }
+    const isolation = tie.isolation ?? {};
+    const state = await repo.stateIn(isolation, tie.id);
+    if (state === undefined) {
+      return 'record-removed';
+    }
+    if (state.trashId !== undefined) {
+      return 'record-trashed';
+    }
+    if (tie.revision !== undefined && state.revision !== tie.revision) {
+      return 'record-changed';
+    }
+    if (tie.field !== undefined) {
+      const record = await repo.readIn(isolation, tie.id);
+      if (record === undefined) {
+        // Trashed or removed between the two reads.
+        return 'record-removed';
+      }
+      const value = valueAt(record, tie.field);
+      if (!(tie.values ?? []).some((i) => isSame(i, value))) {
+        return 'record-moved-on';
+      }
+    }
+    return undefined;
+  }
+
+  private _noRepository(entity: string): DeveloperError {
+    return new DeveloperError(
+      'leyyo.delayed.entity.no-repository',
+      `There is no repository of ${entity} in this service`,
+      {
+        entity,
+        hint: 'A delayed job is tied to records of the entities this service keeps; their state is read from their repository.',
+        fix: 'Create the repository of the entity in this service before scheduling or running the job, or tie the job to records of another entity.',
+      },
+    );
+  }
+}
+
+/** Ties delayed jobs to records: `recordTies.of(Invoice, id)`. */
+export const recordTies: RecordTies = new RecordTiesImpl();

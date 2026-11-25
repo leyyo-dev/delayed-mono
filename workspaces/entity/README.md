@@ -1,0 +1,76 @@
+🟩 leyyo
+🟩 delayed
+🟩 entity
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
+# @leyyo/delayed-entity
+
+Delayed jobs of `@leyyo/delayed` tied to records of `@leyyo/entity`. Right before a job runs, its
+records are read from their store (past the cache), and the job is skipped for good when they are
+gone, in the trash, written since or moved on. It works with every store of `@leyyo/delayed` (SQL,
+document); the jobs are not entities themselves.
+
+## A job tied to records
+
+```ts
+import { DelayedJob, delayedJobs, type DelayedJobContext } from '@leyyo/delayed';
+import { EntityDelayedJob, recordTies, type TiedJobData } from '@leyyo/delayed-entity';
+
+type ReminderData = { readonly note: string } & TiedJobData;
+
+@DelayedJob()
+export class InvoiceReminderJob extends EntityDelayedJob<ReminderData> {
+  override async run(ctx: DelayedJobContext<ReminderData>): Promise<void> { ... }
+}
+
+await delayedJobs.schedule(InvoiceReminderJob, {
+  delayMs: 3 * 24 * 60 * 60 * 1000,
+  data: {
+    note: 'first reminder',
+    records: [recordTies.of(Invoice, invoice.id, { field: 'status', values: ['sent'] })],
+    skipWhen: 'any', // the default
+  },
+  key: `invoice-reminder:${invoice.id}`,
+});
+```
+
+`recordTies.of(entity, id, options)` takes an entity class with a repository in this service:
+
+| Option      | Meaning                                                                      |
+| ----------- | ---------------------------------------------------------------------------- |
+| `isolation` | the isolation values of the record, for an isolated entity                   |
+| `revision`  | the record's revision when scheduled: any later write skips the job          |
+| `field`     | a field of the record (a dotted path), with `values`: the values it may have |
+
+## When a job is skipped
+
+| The record at the job's time     | Reason            |
+| -------------------------------- | ----------------- |
+| removed for good                 | `record-removed`  |
+| in the trash                     | `record-trashed`  |
+| written since (`revision` given) | `record-changed`  |
+| its field is not one of `values` | `record-moved-on` |
+
+With `skipWhen: 'any'` (the default) the first record that is not as expected skips the job; with
+`'all'` the job is skipped only when none of its records is (`records-gone`). A job without records
+runs. The skip is final: a record recovered from the trash after the job's time does not bring the
+job back (the user, 2026-11-25); one recovered before the time lets it run. The hooks of
+`@leyyo/delayed` hear `skipped` with the reason.
+
+A job with checks of its own overrides `findSkipReason` and calls `super.findSkipReason(ctx)`
+first. A record of an entity without a repository in this service is a developer error
+(`leyyo.delayed.entity.no-repository`) when tied, and fails the try when the job runs.
+
+## Why the jobs are not entities
+
+A job could be an entity tied by `cascade` and `mark` relations, so that the trash of a record
+takes its jobs with it. Checking the records right before a job runs gives the same result without
+that: a job of a trashed record is skipped at its time, one of a recovered record runs, one of a
+removed record is skipped. It needs no reverse index, no worker and no store of its own, and it
+also covers what relations cannot: a record that is still live but moved on (a state machine's
+timed move, leyyo/flow-mono flow-18). The cost: a job of a deleted record waits in the store until
+its time, then it is skipped and removed.
