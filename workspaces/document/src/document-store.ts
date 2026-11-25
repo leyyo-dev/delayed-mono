@@ -7,6 +7,8 @@ import type {
   DelayedStore,
   ExistsPolicy,
   FailedTry,
+  PageRequest,
+  ParkedPage,
 } from '@leyyo/delayed';
 import {
   DocumentBase,
@@ -230,6 +232,25 @@ class DocumentDelayedStore implements DelayedStore {
     await this._change<undefined>(id, undefined, (found) =>
       found.claimedBy === owner ? { remove: true, result: undefined } : { result: undefined },
     );
+  }
+
+  async listParked(page: PageRequest): Promise<ParkedPage> {
+    const jobs = this._ready();
+    const where = [{ path: 'parkedAt', op: 'not-undefined' as const }];
+    const found = await jobs.find({
+      where,
+      orderBy: [
+        { path: 'parkedAt', direction: 'desc' },
+        { path: 'id', direction: 'asc' },
+      ],
+      limit: page.limit,
+      offset: page.offset,
+      isConsistent: true,
+    });
+    return {
+      items: found.map((i) => this._recordOf(i)),
+      total: await jobs.count(where, { isConsistent: true }),
+    };
   }
 
   /**

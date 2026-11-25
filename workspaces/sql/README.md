@@ -49,8 +49,9 @@ The store of `@leyyo/delayed` on a SQL connection of `@leyyo/sql`: delayed jobs 
 | TiDB        | `tidb`        | `@leyyo/newsql-tidb`        | epoch ms, `BIGINT`     | in steps                     |
 | SQL Server  | `mssql`       | `@leyyo/sql-mssql`          | epoch ms, `BIGINT`     | in steps                     |
 | Oracle 23ai | `oracle`      | `@leyyo/sql-oracle`         | epoch ms, `NUMBER(19)` | in steps                     |
+| Spanner     | `spanner`     | `@leyyo/newsql-spanner`     | `TIMESTAMP`            | in steps                     |
 
-Spanner is not supported yet; another database stops the start (`leyyo.delayed.sql.unsupported-database`).
+Another database stops the start (`leyyo.delayed.sql.unsupported-database`).
 
 ## Setup
 
@@ -91,25 +92,35 @@ CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id) W
 
 ## How it works
 
-- A job's id is its primary key: a key used again finds the same row (`ON CONFLICT (id)`).
-- The due jobs are claimed in one statement, `UPDATE ... WHERE id IN (SELECT ... ORDER BY run_at
-LIMIT n) RETURNING *`; on PostgreSQL the select takes `FOR UPDATE SKIP LOCKED`, so pods that claim
-  at the same time take different jobs instead of waiting for each other. SQLite has one writer.
+- A job's id is its primary key.
+- PostgreSQL, CockroachDB, YugabyteDB and SQLite claim the due jobs in one statement,
+  `UPDATE ... WHERE id IN (SELECT ... ORDER BY run_at LIMIT n) RETURNING *`; the PostgreSQL family
+  takes `FOR UPDATE SKIP LOCKED`, so pods that claim at the same time take different jobs instead
+  of waiting for each other. SQLite has one writer.
+- MySQL, TiDB, SQL Server, Oracle and Spanner claim in three steps: the due ids, a conditional mark
+  of them (`claimed_until` missing or passed), and the rows this round marked (`claimed_by` and
+  `claimed_until` of the round). Pods that claim at the same time may pick the same ids; each row
+  still goes to one pod, the others get fewer.
 - A cancel, a new time and a replace are one conditional statement each: they change a job only
-  while no pod holds its claim (`claimed_until` missing or passed).
+  while no pod holds its claim.
+- A new job is a plain `INSERT`; a key used again is the database's duplicate key
+  (`SqlDuplicateError`), then kept or replaced. Spanner uses `INSERT OR IGNORE` instead: it answers
+  a failing statement slowly and its client tries it again.
+- MySQL, TiDB, SQL Server and Oracle keep times as epoch milliseconds, the same moment whatever the
+  zone of the server or the session. Spanner keeps JSON as text and has no partial index.
 - Times are the pods' clocks: keep them in sync (NTP), as a claim ends at the time its pod wrote.
 
 ## Errors
 
 Developer errors: `leyyo.delayed.sql.not-found` (no connection of the name),
-`leyyo.delayed.sql.wrong-kind`, `leyyo.delayed.sql.unsupported-database` (not PostgreSQL or
-SQLite), `leyyo.delayed.sql.missing-table`, `leyyo.delayed.sql.not-open`. The errors of the
+`leyyo.delayed.sql.wrong-kind`, `leyyo.delayed.sql.unsupported-database` (none of the databases above), `leyyo.delayed.sql.missing-table`, `leyyo.delayed.sql.not-open`. The errors of the
 database are those of `@leyyo/sql` (`SqlUnavailableError`, ...).
 
 ## Testing
 
-The shared suite of `@leyyo/delayed/testing` runs on SQLite in memory always, and on each other
+The shared suite of `@leyyo/delayed/testing/suite` runs on SQLite in memory always, and on each other
 database when its `{PREFIX}_HOST` is set, with the keys of the container catalog: `SQL_POSTGRES_*`
 (`my-postgres`), `SQL_MYSQL_*` (`my-mysql`), `SQL_MSSQL_*` (`my-mssql`), `SQL_ORACLE_*`
 (`my-oracle`), `NEWSQL_COCKROACHDB_*` (`my-cockroach`), `NEWSQL_YUGABYTEDB_*` (`my-yugabyte`),
-`NEWSQL_TIDB_*` (`my-tidb`). All eight passed on 2026-11-25.
+`NEWSQL_TIDB_*` (`my-tidb`), `SPANNER_EMULATOR_HOST` (`my-spanner-emulator`). All nine passed
+(Spanner on 2026-11-26).

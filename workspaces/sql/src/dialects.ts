@@ -16,6 +16,14 @@ export interface Dialect {
   /** The ids of at most `{2}` jobs due at `{1}`, the oldest first. */
   readonly dueIds: string;
   /**
+   * An insert that skips a taken id and says so by touching no row (`INSERT OR IGNORE INTO`);
+   * without it the store catches the database's duplicate key. Spanner answers a failing statement
+   * slowly and the client tries it again, so it never takes the error path.
+   */
+  readonly insertIgnore?: string;
+  /** The end of an ordered select that gives `{1}` rows after skipping `{2}`. */
+  readonly page: string;
+  /**
    * The claim in one statement that marks and returns the due jobs (`{1}` now, `{2}` the limit,
    * `{3}` the owner, `{4}` until); without it the store claims in three steps (section "How it
    * works" of the README).
@@ -60,6 +68,7 @@ const DUE =
 
 /** PostgreSQL and the databases that speak it (CockroachDB, YugabyteDB). */
 const postgres: Dialect = {
+  page: 'LIMIT {1} OFFSET {2}',
   /**
    *
    */
@@ -84,6 +93,7 @@ const postgres: Dialect = {
 };
 
 const sqlite: Dialect = {
+  page: 'LIMIT {1} OFFSET {2}',
   // Numbered (`?N`): statements refer to some values twice.
   /**
    *
@@ -111,6 +121,7 @@ const sqlite: Dialect = {
 
 /** MySQL and TiDB: `?` placeholders, a value per place. */
 const mysql: Dialect = {
+  page: 'LIMIT {1} OFFSET {2}',
   /**
    *
    */
@@ -130,6 +141,7 @@ const mysql: Dialect = {
 
 /** SQL Server: an array binds `@p0`, `@p1`, ... */
 const mssql: Dialect = {
+  page: 'OFFSET {2} ROWS FETCH NEXT {1} ROWS ONLY',
   /**
    *
    */
@@ -153,6 +165,7 @@ const mssql: Dialect = {
 
 /** Oracle Database 23ai: named binds `:p1`, ... */
 const oracle: Dialect = {
+  page: 'OFFSET {2} ROWS FETCH NEXT {1} ROWS ONLY',
   /**
    *
    */
@@ -173,6 +186,33 @@ const oracle: Dialect = {
   ],
 };
 
+/**
+ * Spanner (GoogleSQL): named parameters `@p1`, ... given as an object. Times are `TIMESTAMP` (a
+ * NULL is sent typed as `STRING`, which only `STRING`, `DATE` and `TIMESTAMP` columns take), JSON is
+ * text. No `SKIP LOCKED`, so it claims in steps; no partial index.
+ */
+const spanner: Dialect = {
+  insertIgnore: 'INSERT OR IGNORE INTO',
+  page: 'LIMIT {1} OFFSET {2}',
+  /** Named parameters given as an object. */
+  render: (sql, values) => ({
+    sql: sql.replace(MARKER, '@p$1'),
+    params: Object.fromEntries(values.map((v, index) => [`p${String(index + 1)}`, v])),
+  }),
+  /** A `Date` for a `TIMESTAMP` column. */
+  toTime: (value) => (value === undefined ? null : new Date(value)),
+  fromTime: isoOf,
+  fromJson: parsed,
+  dueIds: `SELECT id FROM delayed_jobs WHERE ${DUE} ORDER BY run_at, id LIMIT {2}`,
+  ddl: [
+    'CREATE TABLE IF NOT EXISTS delayed_jobs (id STRING(MAX) NOT NULL, job STRING(MAX) NOT NULL, ' +
+      'job_key STRING(MAX), data STRING(MAX), run_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL, ' +
+      'attempt INT64 NOT NULL, claimed_by STRING(MAX), claimed_until TIMESTAMP, parked_at TIMESTAMP, ' +
+      'last_error STRING(MAX)) PRIMARY KEY (id)',
+    'CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id)',
+  ],
+};
+
 /** The dialects by the `tech` of a connection. */
 export const DIALECTS: Readonly<Record<string, Dialect>> = {
   postgres,
@@ -183,4 +223,5 @@ export const DIALECTS: Readonly<Record<string, Dialect>> = {
   tidb: mysql,
   mssql,
   oracle,
+  spanner,
 };

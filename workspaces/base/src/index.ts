@@ -11,6 +11,7 @@ export {
   type DelayedJobClass,
   type DelayedJobs,
   type DueRound,
+  type ParkedJobs,
   type ScheduledJob,
   type ScheduleInput,
 } from './delayed-jobs.ts';
@@ -33,4 +34,6 @@ export type {
   DelayedJobRecord,
   DelayedStore,
   FailedTry,
+  PageRequest,
+  ParkedPage,
 } from './store.ts';

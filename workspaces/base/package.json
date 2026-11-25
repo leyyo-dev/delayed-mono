@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches, and can be tied to records",
   "keywords": [
     "leyyo",
@@ -32,6 +32,11 @@
       "@leyyo/delayed-mono": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
+    },
+    "./testing/suite": {
+      "@leyyo/delayed-mono": "./src/testing/suite/index.ts",
+      "types": "./dist/testing/suite/index.d.ts",
+      "default": "./dist/testing/suite/index.js"
     }
   },
   "files": [

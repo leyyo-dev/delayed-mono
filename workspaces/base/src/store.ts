@@ -50,6 +50,18 @@ export interface ClaimDueOptions {
   readonly until: Date;
 }
 
+/** A page of a list: how many to skip and how many to give. */
+export interface PageRequest {
+  readonly limit: number;
+  readonly offset: number;
+}
+
+/** The parked jobs of a page, the latest parked first, and how many there are in all. */
+export interface ParkedPage {
+  readonly items: readonly DelayedJobRecord[];
+  readonly total: number;
+}
+
 /** What a failed try leaves: the next try, or parking. */
 export interface FailedTry {
   /** The failed tries, this one included. */
@@ -99,4 +111,6 @@ export interface DelayedStore {
   park(id: string, owner: string, parkedAt: Date, failed: FailedTry): Promise<void>;
   /** Removes a job that ran or was skipped; only while `owner` holds its claim. */
   remove(id: string, owner: string): Promise<void>;
+  /** The parked jobs, the latest parked first (then by id), and how many are parked in all. */
+  listParked(page: PageRequest): Promise<ParkedPage>;
 }

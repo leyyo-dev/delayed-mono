@@ -10,7 +10,15 @@ import {
 } from '@leyyo/delayed';
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
 import { EntityDelayedJob, recordTies, type TiedJobData } from '@leyyo/delayed-entity';
-import { Entity, entityContext, entityStores, repositories, type Repo } from '@leyyo/entity';
+import {
+  Entity,
+  entityContext,
+  entityStores,
+  pairSources,
+  repositories,
+  type EntityDocument,
+  type Repo,
+} from '@leyyo/entity';
 import { MemoryEntityStore, repoOf } from '@leyyo/entity/testing';
 
 @Entity('test.billing.Invoice')
@@ -85,6 +93,7 @@ afterAll(() => {
   cache.$testReset();
   repositories.$testReset();
   entityContext.$testReset();
+  pairSources.$testReset();
 });
 
 describe('jobs tied to records', () => {
@@ -161,8 +170,7 @@ describe('jobs tied to records', () => {
   test('[delayed-t55] a tie needs a repository of the entity, and a field with its values', () => {
     assert.throws(
       () => recordTies.of(Unkept, 'x'),
-      (e: unknown) =>
-        e instanceof DeveloperError && e.code === 'leyyo.delayed.entity.no-repository',
+      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.delayed.entity.no-source',
     );
     assert.throws(
       () => recordTies.of(Invoice, 'x', { field: 'status' }),
@@ -173,5 +181,41 @@ describe('jobs tied to records', () => {
   test('[delayed-t56] a job without records runs', async () => {
     await remind({ records: [] });
     assert.equal((await runLater())?.outcome, 'ran');
+  });
+
+  test('[delayed-t61] checks a record of another service through its remote: gone, moved on or as expected', async () => {
+    const customers = new Map<string, EntityDocument>([
+      ['c1', { id: 'c1', status: 'active' }],
+      ['c2', { id: 'c2', status: 'active' }],
+    ]);
+    pairSources.remote('test.crm.Customer', {
+      pairsOf: ({ ids }) =>
+        Promise.resolve({
+          items: ids.filter((i) => customers.has(i)).map((i) => ({ id: i, name: i })),
+        }),
+      portionsOf: ({ ids }) =>
+        Promise.resolve({
+          items: ids.flatMap((i): EntityDocument[] => {
+            const found = customers.get(i);
+            return found === undefined ? [] : [found];
+          }),
+        }),
+    });
+    const tie = (id: string) =>
+      recordTies.of('test.crm.Customer', id, { field: 'status', values: ['active'] });
+    await remind({ records: [tie('c1')] });
+    assert.equal((await runLater())?.outcome, 'ran');
+    finished.length = 0;
+    await remind({ records: [tie('c2')] });
+    customers.set('c2', { id: 'c2', status: 'closed' });
+    assert.equal((await runLater())?.reason, 'record-moved-on');
+    finished.length = 0;
+    await remind({ records: [tie('c1')] });
+    customers.delete('c1');
+    assert.equal((await runLater())?.reason, 'record-removed');
+    assert.throws(
+      () => recordTies.of('test.crm.Customer', 'c1', { revision: 3 }),
+      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.delayed.entity.invalid-tie',
+    );
   });
 });

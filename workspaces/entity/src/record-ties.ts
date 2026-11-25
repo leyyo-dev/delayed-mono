@@ -1,5 +1,5 @@
-import { DeveloperError, logger, type AnyClass } from '@leyyo/core';
-import { repositories, type EntityIsolation } from '@leyyo/entity';
+import { DeveloperError, getFqn, logger, type AnyClass } from '@leyyo/core';
+import { pairSources, repositories, type EntityIsolation } from '@leyyo/entity';
 import type { RecordSkipReason } from './record-skip-reason.ts';
 import type { SkipWhen } from './skip-when.ts';
 
@@ -36,18 +36,22 @@ export interface TieOptions extends TieExpectation {
 /** Ties delayed jobs to records of `@leyyo/entity` and checks them before a job runs. */
 export interface RecordTies {
   /**
-   * A tie to the record of an entity class with a repository in this service:
-   * `recordTies.of(Invoice, invoice.id, { field: 'status', values: ['sent'] })`.
-   * @throws {DeveloperError} `leyyo.delayed.entity.no-repository`,
-   * `leyyo.delayed.entity.invalid-tie`.
+   * A tie to a record: of an entity with a repository in this service
+   * (`recordTies.of(Invoice, invoice.id, { field: 'status', values: ['sent'] })`), or of another
+   * service's entity registered as a remote (`pairSources.remote(...)`), given by its class or its
+   * FQN. A remote record is read as its live portion: its field is one of the portion, and it has
+   * no revision to expect.
+   * @throws {DeveloperError} `leyyo.delayed.entity.no-source`, `leyyo.delayed.entity.invalid-tie`.
    */
-  of(entity: AnyClass, id: string, options?: TieOptions): RecordTie;
+  of(entity: AnyClass | string, id: string, options?: TieOptions): RecordTie;
   /**
    * Why the job is skipped, or `undefined` when it runs: with `skipWhen: 'any'` the reason of the
    * first record that is not as expected, with `'all'` `records-gone` when none is. A record is
    * read from the store past the cache. A job without records runs.
-   * @throws {DeveloperError} `leyyo.delayed.entity.no-repository` for an entity this service has
-   * no repository of (the try fails, and the job is parked after its last try).
+   * A record of another service is gone when its remote does not give it (removed or in the trash:
+   * `record-removed`); a remote that cannot be reached fails the try, which is tried again.
+   * @throws {DeveloperError} `leyyo.delayed.entity.no-source` for an entity this service has
+   * neither a repository nor a remote of (the try fails, and the job is parked after its last try).
    */
   check(data: TiedJobData): Promise<RecordSkipReason | undefined>;
 }
@@ -70,25 +74,26 @@ const valueAt = (record: unknown, path: string): unknown =>
 const isSame = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 class RecordTiesImpl implements RecordTies {
-  of(entity: AnyClass, id: string, options: TieOptions = {}): RecordTie {
-    const repo = repositories.find(entity);
-    if (repo === undefined) {
-      throw this._noRepository(entity.name);
+  of(entity: AnyClass | string, id: string, options: TieOptions = {}): RecordTie {
+    const fqn = this._fqnOf(entity);
+    const isLocal = repositories.findByFqn(fqn) !== undefined;
+    if (!isLocal && pairSources.find(fqn) === undefined) {
+      throw this._noSource(fqn);
     }
     if ((options.field === undefined) !== (options.values === undefined)) {
-      throw new DeveloperError(
-        'leyyo.delayed.entity.invalid-tie',
-        'A tie expects a field together with its values',
-        {
-          entity: repo.definition.fqn,
-          id,
-          hint: 'A field of the record is checked against the values it may have; one without the other checks nothing.',
-          fix: "recordTies.of(Invoice, id, { field: 'status', values: ['sent'] }), or neither.",
-        },
-      );
+      throw this._invalidTie(fqn, id, 'A tie expects a field together with its values', {
+        hint: 'A field of the record is checked against the values it may have; one without the other checks nothing.',
+        fix: "recordTies.of(Invoice, id, { field: 'status', values: ['sent'] }), or neither.",
+      });
+    }
+    if (!isLocal && options.revision !== undefined) {
+      throw this._invalidTie(fqn, id, 'A record of another service has no revision to expect', {
+        hint: 'Another service gives the live portion of its record, not its revision; a job can expect a field of the portion instead.',
+        fix: "recordTies.of('crm.Customer', id, { field: 'status', values: ['active'] }), with a field of the portion.",
+      });
     }
     return {
-      entity: repo.definition.fqn,
+      entity: fqn,
       id,
       ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
       ...(options.revision === undefined ? {} : { revision: options.revision }),
@@ -126,7 +131,7 @@ class RecordTiesImpl implements RecordTies {
   private async _checkOne(tie: RecordTie): Promise<RecordSkipReason | undefined> {
     const repo = repositories.findByFqn(tie.entity);
     if (repo === undefined) {
-      throw this._noRepository(tie.entity);
+      return this._checkRemote(tie);
     }
     const isolation = tie.isolation ?? {};
     const state = await repo.stateIn(isolation, tie.id);
@@ -153,14 +158,53 @@ class RecordTiesImpl implements RecordTies {
     return undefined;
   }
 
-  private _noRepository(entity: string): DeveloperError {
+  /**
+   * A record of another service, read through its pair source: its live portion, or nothing when it
+   * is gone (removed or in the trash, which a remote does not tell apart).
+   */
+  private async _checkRemote(tie: RecordTie): Promise<RecordSkipReason | undefined> {
+    const source = pairSources.find(tie.entity);
+    if (source === undefined) {
+      throw this._noSource(tie.entity);
+    }
+    const [portion] = await source.portionsOf([tie.id]);
+    if (portion === undefined) {
+      return 'record-removed';
+    }
+    if (
+      tie.field !== undefined &&
+      !(tie.values ?? []).some((i) => isSame(i, valueAt(portion, tie.field ?? '')))
+    ) {
+      return 'record-moved-on';
+    }
+    return undefined;
+  }
+
+  /** The FQN of an entity class (`@Entity`), or the FQN given. */
+  private _fqnOf(entity: AnyClass | string): string {
+    if (typeof entity === 'string') {
+      return entity;
+    }
+    return repositories.find(entity)?.definition.fqn ?? getFqn(entity) ?? entity.name;
+  }
+
+  private _invalidTie(
+    entity: string,
+    id: string,
+    message: string,
+    help: { readonly hint: string; readonly fix: string },
+  ): DeveloperError {
+    return new DeveloperError('leyyo.delayed.entity.invalid-tie', message, { entity, id, ...help });
+  }
+
+  private _noSource(entity: string): DeveloperError {
     return new DeveloperError(
-      'leyyo.delayed.entity.no-repository',
-      `There is no repository of ${entity} in this service`,
+      'leyyo.delayed.entity.no-source',
+      `There is no repository and no remote of ${entity} in this service`,
       {
         entity,
-        hint: 'A delayed job is tied to records of the entities this service keeps; their state is read from their repository.',
-        fix: 'Create the repository of the entity in this service before scheduling or running the job, or tie the job to records of another entity.',
+        hint: 'A delayed job is tied to records of the entities this service keeps (their repository) or reads from another service (their remote, pairSources.remote(...)).',
+        fix: "Create the repository of the entity, or register its remote: pairSources.remote('crm.Customer', inject(CustomerRemote)), before scheduling or running the job.",
       },
     );
   }

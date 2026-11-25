@@ -15,7 +15,8 @@ import { recordTies, type TiedJobData } from './record-ties.ts';
  */
 export class EntityDelayedJob<D extends TiedJobData = TiedJobData> extends BaseDelayedJob<D> {
   /**
-   *
+   * Reads the job's records from their store and gives the reason to skip it
+   * (`RecordSkipReason`), or `undefined` when it runs (`recordTies.check`).
    */
   override findSkipReason(ctx: DelayedJobContext<D>): Promise<string | undefined> {
     return recordTies.check(ctx.data);

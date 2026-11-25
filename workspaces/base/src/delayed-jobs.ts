@@ -54,6 +54,12 @@ export interface ScheduledJob {
 /** What one round of `runDue` did, by outcome. */
 export type DueRound = Readonly<Record<DelayedJobOutcome, number>>;
 
+/** A list of parked jobs, in the shape of every list (`pag`). */
+export interface ParkedJobs {
+  readonly items: readonly DelayedJobRecord[];
+  readonly pagination: { readonly limit: number; readonly offset: number; readonly total: number };
+}
+
 /** The delayed jobs of the process. */
 export interface DelayedJobs {
   /**
@@ -89,6 +95,12 @@ export interface DelayedJobs {
   /** The job, or `undefined`. */
   find(id: string): Promise<DelayedJobRecord | undefined>;
   /**
+   * The parked jobs, the latest parked first, for a developer to look at; `reschedule` lets one
+   * wait again, `cancel` removes it. `limit` is 1 to 100 (20 by default) and `offset` 0 or more;
+   * a value outside is corrected, never refused (`pag.2.7`).
+   */
+  listParked(page?: { readonly limit?: number; readonly offset?: number }): Promise<ParkedJobs>;
+  /**
    * Claims the jobs due at `at` (now by default), at most a batch, and runs them; what the timer of
    * the runner does every round, and what a test or a scheduled entry point calls.
    */
@@ -119,9 +131,19 @@ interface TryEnd {
   readonly outcome: DelayedJobOutcome;
   readonly reason?: string;
   readonly error?: DelayedJobError;
+  /** A failure that no later try mends (a 4xx but 408 and 429): parked at once. */
+  readonly isFinal?: boolean;
 }
 
+/** Whether an error of the status is the caller's own, which no later try mends. */
+const isFinalStatus = (status: number): boolean =>
+  status >= 400 && status < 500 && status !== 408 && status !== 429;
+
 const log = logger.named('leyyo.delayed.DelayedJobs');
+
+/** The page of `listParked` without a limit, and its largest. */
+const DEFAULT_PAGE = 20;
+const MAX_PAGE = 100;
 
 /** The longest wait before a failed job is tried again. */
 const MAX_RETRY_MS = 300_000;
@@ -223,6 +245,16 @@ class DelayedJobsImpl implements DelayedJobs {
   async find(id: string): Promise<DelayedJobRecord | undefined> {
     const store = await this._open();
     return store.find(id);
+  }
+
+  async listParked(
+    page: { readonly limit?: number; readonly offset?: number } = {},
+  ): Promise<ParkedJobs> {
+    const store = await this._open();
+    const limit = Math.min(MAX_PAGE, Math.max(1, Math.trunc(page.limit ?? DEFAULT_PAGE)));
+    const offset = Math.max(0, Math.trunc(page.offset ?? 0));
+    const found = await store.listParked({ limit, offset });
+    return { items: found.items, pagination: { limit, offset, total: found.total } };
   }
 
   async runDue(at: Date = new Date()): Promise<DueRound> {
@@ -382,7 +414,11 @@ class DelayedJobsImpl implements DelayedJobs {
     };
     const checked = await known.check.invoke(ctx, prepare);
     if (!checked.ok) {
-      return { outcome: 'failed', error: this._errorOf(checked.error) };
+      return {
+        outcome: 'failed',
+        error: this._errorOf(checked.error),
+        isFinal: isFinalStatus(checked.status),
+      };
     }
     if (typeof checked.body === 'string') {
       return { outcome: 'skipped', reason: checked.body };
@@ -390,7 +426,11 @@ class DelayedJobsImpl implements DelayedJobs {
     const result = await known.run.invoke(ctx, prepare);
     return result.ok
       ? { outcome: 'ran' }
-      : { outcome: 'failed', error: this._errorOf(result.error) };
+      : {
+          outcome: 'failed',
+          error: this._errorOf(result.error),
+          isFinal: isFinalStatus(result.status),
+        };
   }
 
   /** Writes how a try ended: removed, tried again later or parked. */
@@ -404,7 +444,7 @@ class DelayedJobsImpl implements DelayedJobs {
     const options = settings.get(DelayedSettings);
     const maxAttempts = Math.max(1, known.options.maxAttempts ?? options.maxAttempts);
     const failed = { attempt: attempt.number, lastError: end.error };
-    if (attempt.number >= maxAttempts) {
+    if (attempt.number >= maxAttempts || end.isFinal === true) {
       log.error('a delayed job failed its last try and was parked', {
         job: known.id,
         jobId: record.id,

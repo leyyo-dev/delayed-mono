@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { BadRequestError, DeveloperError, nameOf } from '@leyyo/core';
+import { BadRequestError, DeveloperError, nameOf, ServiceUnavailableError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   BaseDelayedJob,
@@ -33,7 +33,14 @@ class GreetJob extends BaseDelayedJob<{ name: string }> {
 @DelayedJob({ maxAttempts: 2 })
 class FailingJob extends BaseDelayedJob<{ n: number }> {
   override run(): Promise<void> {
-    return Promise.reject(new BadRequestError('Not now'));
+    return Promise.reject(new ServiceUnavailableError('Not now'));
+  }
+}
+
+@DelayedJob({ maxAttempts: 5 })
+class WrongDataJob extends BaseDelayedJob<{ n: number }> {
+  override run(): Promise<void> {
+    return Promise.reject(new BadRequestError('Wrong data'));
   }
 }
 
@@ -159,7 +166,7 @@ describe('delayed jobs', () => {
     assert.equal(first.failed, 1);
     const waiting = await delayedJobs.find(scheduled.id);
     assert.equal(waiting?.attempt, 1);
-    assert.equal(waiting.lastError?.name, 'BadRequestError');
+    assert.equal(waiting.lastError?.name, 'ServiceUnavailableError');
     assert.equal(waiting.claimedBy, undefined);
     assert.ok(Date.parse(waiting.runAt) > Date.now());
     const second = await delayedJobs.runDue(later(HOUR));
@@ -263,5 +270,28 @@ describe('delayed jobs', () => {
     delayedJobs.$testReset();
     const error = await testTool.rejectionOf(delayedJobs.start());
     assert.equal((error as DeveloperError).code, 'leyyo.delayed.no-store');
+  });
+
+  test('[delayed-t60] lists parked jobs in the shape of every list and corrects a page out of range', async () => {
+    const scheduled = await delayedJobs.schedule(FailingJob, { delayMs: 0, data: { n: 1 } });
+    await delayedJobs.runDue(later(1000));
+    await delayedJobs.runDue(later(HOUR));
+    const page = await delayedJobs.listParked({ limit: 500, offset: -3 });
+    assert.deepEqual(page.pagination, { limit: 100, offset: 0, total: 1 });
+    assert.equal(page.items[0]?.id, scheduled.id);
+    assert.deepEqual((await delayedJobs.listParked()).pagination, {
+      limit: 20,
+      offset: 0,
+      total: 1,
+    });
+  });
+
+  test("[delayed-t62] parks a job at once when it fails for the caller's own error (4xx), which no try mends", async () => {
+    const scheduled = await delayedJobs.schedule(WrongDataJob, { delayMs: 0, data: { n: 1 } });
+    const round = await delayedJobs.runDue(later(1000));
+    assert.equal(round.parked, 1);
+    const parked = await delayedJobs.find(scheduled.id);
+    assert.equal(parked?.attempt, 1);
+    assert.equal(parked.lastError?.name, 'BadRequestError');
   });
 });

@@ -2,10 +2,13 @@ import { afterAll, afterEach, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { documents, type DocumentBase } from '@leyyo/document';
+import { DocumentCosmos } from '@leyyo/document-cosmos';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
+import { DocumentDynamodb, dynamodb } from '@leyyo/document-dynamodb';
+import { DocumentFirestore } from '@leyyo/document-firestore';
 import { DocumentMongodb } from '@leyyo/document-mongodb';
 import { DocumentMemory } from '@leyyo/document/testing';
-import { delayedStoreSuite } from '@leyyo/delayed/testing';
+import { delayedStoreSuite } from '@leyyo/delayed/testing/suite';
 import { documentDelayedStore } from '@leyyo/delayed-document';
 
 let count = 0;
@@ -155,6 +158,116 @@ describe.skipIf(couchbaseUrl === undefined)('couchbase', () => {
     const base = store;
     await empty(base, collection);
     const jobs = documentDelayedStore(base, { collection });
+    await jobs.open();
+    return jobs;
+  });
+});
+
+// Firestore runs when FIRESTORE_EMULATOR_HOST is set (my-firestore-emulator); every test gets a
+// collection of its own, and the emulator keeps nothing on restart.
+const firestoreHost = testTool.envOf('FIRESTORE')['emulatorHost'];
+describe.skipIf(firestoreHost === undefined)('firestore', () => {
+  let store: DocumentFirestore | undefined;
+  const suffix = Date.now().toString(36);
+
+  beforeAll(async () => {
+    store = DocumentFirestore.create('delayed-firestore')
+      .configure({ projectId: 'leyyo-test', emulatorHost: firestoreHost ?? '' })
+      .attach();
+    await store.connect();
+  }, 120_000);
+
+  afterAll(async () => {
+    await store?.close();
+    documents.$testReset();
+  });
+
+  delayedStoreSuite('firestore', async () => {
+    if (store === undefined) {
+      throw new TypeError('the Firestore store did not open');
+    }
+    count++;
+    const jobs = documentDelayedStore(store, {
+      collection: `delayed_jobs_${suffix}_${String(count)}`,
+      shouldCreateCollections: true,
+    });
+    await jobs.open();
+    return jobs;
+  });
+});
+
+// DynamoDB runs when DOCUMENT_DYNAMODB_ENDPOINT is set (my-dynamodb); one table for the file,
+// emptied before each test and deleted at the end.
+const dynamoEndpoint = testTool.envOf('DOCUMENT_DYNAMODB')['endpoint'];
+describe.skipIf(dynamoEndpoint === undefined)('dynamodb', () => {
+  let store: DocumentDynamodb | undefined;
+  const collection = `delayed_jobs_${Date.now().toString(36)}`;
+
+  beforeAll(async () => {
+    store = DocumentDynamodb.create('delayed-dynamodb')
+      .configure({ endpoint: dynamoEndpoint ?? '', region: 'local', tablePrefix: 'leyyo_test_' })
+      .native({ credentials: { accessKeyId: 'local', secretAccessKey: 'local' } })
+      .attach();
+    await store.connect();
+    await documentDelayedStore(store, { collection, shouldCreateCollections: true }).open();
+  }, 120_000);
+
+  afterAll(async () => {
+    if (store?.isConnected === true) {
+      await store.connected.raw.send(
+        new dynamodb.DeleteTableCommand({ TableName: store.collection(collection).table }),
+      );
+      await store.close();
+    }
+    documents.$testReset();
+  });
+
+  delayedStoreSuite('dynamodb', async () => {
+    if (store === undefined) {
+      throw new TypeError('the DynamoDB store did not open');
+    }
+    await empty(store, collection);
+    const jobs = documentDelayedStore(store, { collection });
+    await jobs.open();
+    return jobs;
+  });
+});
+
+// Cosmos DB runs when DOCUMENT_COSMOS_ENDPOINT is set (my-cosmos, or an account); one container
+// for the file, emptied before each test and deleted at the end.
+const cosmos = testTool.envOf('DOCUMENT_COSMOS');
+const cosmosEndpoint = cosmos['endpoint'];
+describe.skipIf(cosmosEndpoint === undefined)('cosmos', () => {
+  let store: DocumentCosmos | undefined;
+  const collection = `delayed_jobs_${Date.now().toString(36)}`;
+
+  beforeAll(async () => {
+    store = DocumentCosmos.create('delayed-cosmos')
+      .configure({
+        endpoint: cosmosEndpoint ?? '',
+        key: cosmos['key'] ?? '',
+        database: cosmos['database'] ?? 'leyyo_test',
+        container: collection,
+      })
+      .attach();
+    await store.connect();
+    await documentDelayedStore(store, { collection, shouldCreateCollections: true }).open();
+  }, 300_000);
+
+  afterAll(async () => {
+    if (store?.isConnected === true) {
+      await store.collection(collection).native.delete();
+      await store.close();
+    }
+    documents.$testReset();
+  }, 300_000);
+
+  delayedStoreSuite('cosmos', async () => {
+    if (store === undefined) {
+      throw new TypeError('the Cosmos DB store did not open');
+    }
+    await empty(store, collection);
+    const jobs = documentDelayedStore(store, { collection });
     await jobs.open();
     return jobs;
   });

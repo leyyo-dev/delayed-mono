@@ -8,6 +8,8 @@ import type {
   DelayedStore,
   ExistsPolicy,
   FailedTry,
+  PageRequest,
+  ParkedPage,
 } from '@leyyo/delayed';
 import { SqlBase, SqlDuplicateError, SqlQueryError, sqls, type SqlResult } from '@leyyo/sql';
 import { DIALECTS, type Dialect } from './dialects.ts';
@@ -105,15 +107,23 @@ class SqlDelayedStore implements DelayedStore {
 
   async add(record: DelayedJobRecord, policy: ExistsPolicy, now: Date): Promise<AddOutcome> {
     const d = this._ready().d;
-    try {
-      await this._run(
-        `INSERT INTO delayed_jobs (${COLUMNS.join(', ')}) VALUES (${listOf(1, COLUMNS.length)})`,
+    const insert = `INTO delayed_jobs (${COLUMNS.join(', ')}) VALUES (${listOf(1, COLUMNS.length)})`;
+    if (d.insertIgnore === undefined) {
+      try {
+        await this._run(`INSERT ${insert}`, this._values(record, d));
+        return 'added';
+      } catch (e) {
+        if (!(e instanceof SqlDuplicateError)) {
+          throw e;
+        }
+      }
+    } else {
+      const { affected } = await this._run(
+        `${d.insertIgnore} ${insert.slice('INTO '.length)}`,
         this._values(record, d),
       );
-      return 'added';
-    } catch (e) {
-      if (!(e instanceof SqlDuplicateError)) {
-        throw e;
+      if (affected > 0) {
+        return 'added';
       }
     }
     if (policy === 'keep') {
@@ -191,6 +201,21 @@ class SqlDelayedStore implements DelayedStore {
 
   async remove(id: string, owner: string): Promise<void> {
     await this._run('DELETE FROM delayed_jobs WHERE id = {1} AND claimed_by = {2}', [id, owner]);
+  }
+
+  async listParked(page: PageRequest): Promise<ParkedPage> {
+    const d = this._ready().d;
+    const { rows } = await this._run(
+      `SELECT ${COLUMNS.join(', ')} FROM delayed_jobs WHERE parked_at IS NOT NULL ` +
+        `ORDER BY parked_at DESC, id ${d.page}`,
+      [page.limit, page.offset],
+    );
+    const counted = await this._run(
+      'SELECT COUNT(*) AS total FROM delayed_jobs WHERE parked_at IS NOT NULL',
+      [],
+    );
+    const [first] = counted.rows as unknown as { readonly total: unknown }[];
+    return { items: rows.map((i) => this._record(i)), total: Number(first?.total ?? 0) };
   }
 
   /**
@@ -309,16 +334,17 @@ class SqlDelayedStore implements DelayedStore {
       await this._run(`SELECT ${COLUMNS.join(', ')} FROM delayed_jobs WHERE 1 = 0`, []);
     } catch (e) {
       if (e instanceof SqlQueryError) {
-        throw DeveloperError.from(
-          e,
+        const error = new DeveloperError(
+          'leyyo.delayed.sql.missing-table',
           'The table delayed_jobs is missing or lacks columns; create it (README) or set shouldCreateTables',
           {
-            $code: 'leyyo.delayed.sql.missing-table',
             database: db.name,
             hint: 'The store reads and writes delayed_jobs with the columns of its README; it does not create the table unless asked.',
             fix: "Create the table with the SQL of the README of @leyyo/delayed-sql, or let the store create it: sqlDelayedStore('main', { shouldCreateTables: true }).",
           },
         );
+        error.$causes.push(e);
+        throw error;
       }
       throw e;
     }

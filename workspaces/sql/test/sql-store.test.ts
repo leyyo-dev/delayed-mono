@@ -1,7 +1,8 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { sqls, type SqlBase, type SqlServerOptions } from '@leyyo/sql';
 import { NewsqlCockroachdb } from '@leyyo/newsql-cockroachdb';
+import { NewsqlSpanner, spanner } from '@leyyo/newsql-spanner';
 import { NewsqlTidb } from '@leyyo/newsql-tidb';
 import { NewsqlYugabytedb } from '@leyyo/newsql-yugabytedb';
 import { SqlMssql } from '@leyyo/sql-mssql';
@@ -9,12 +10,13 @@ import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
-import { delayedStoreSuite } from '@leyyo/delayed/testing';
+import { delayedStoreSuite } from '@leyyo/delayed/testing/suite';
 import { sqlDelayedStore } from '@leyyo/delayed-sql';
 import { testMatch, testTool } from '@leyyo/core/testing';
 
 afterEach(async () => {
-  for (const db of sqls.list()) {
+  // The Spanner connection is the file's own (its block below closes it).
+  for (const db of sqls.list().filter((i) => i.name !== 'delayed-spanner')) {
     await db.close();
   }
   sqls.$testReset();
@@ -130,6 +132,61 @@ for (const server of SERVERS) {
     return store;
   });
 }
+
+// Spanner runs on its emulator when SPANNER_EMULATOR_HOST is set (my-spanner-emulator; read by
+// the library itself): one table for the file, emptied before each test. The emulator keeps
+// nothing on restart.
+const spannerHost = testTool.envOf('SPANNER_EMULATOR')['host'];
+describe.skipIf(spannerHost === undefined)('spanner', () => {
+  const project = 'leyyo';
+  const instanceId = 'delayed';
+  let db: NewsqlSpanner | undefined;
+
+  beforeAll(async () => {
+    // Off Google Cloud the auth library looks for its metadata server on every call.
+    vi.stubEnv('METADATA_SERVER_DETECTION', 'none');
+    const client = new spanner.Spanner({ projectId: project });
+    try {
+      const instance = client.instance(instanceId);
+      const [hasInstance] = await instance.exists();
+      if (!hasInstance) {
+        const [, operation] = await client.createInstance(instanceId, {
+          config: 'emulator-config',
+          nodes: 1,
+          displayName: instanceId,
+        });
+        await operation.promise();
+      }
+      const [hasDatabase] = await instance.database(instanceId).exists();
+      if (!hasDatabase) {
+        const [, operation] = await instance.createDatabase(instanceId);
+        await operation.promise();
+      }
+    } finally {
+      await client.close();
+    }
+    db = NewsqlSpanner.create('delayed-spanner')
+      .configure({ projectId: project, instance: instanceId, database: instanceId })
+      .attach();
+    await db.connect();
+    await sqlDelayedStore(db, { shouldCreateTables: true }).open();
+  }, 300_000);
+
+  afterAll(async () => {
+    await db?.close();
+    sqls.$testReset();
+  });
+
+  delayedStoreSuite('spanner', async () => {
+    if (db === undefined) {
+      throw new TypeError('the Spanner connection did not open');
+    }
+    await db.execute('DELETE FROM delayed_jobs WHERE true', {});
+    const store = sqlDelayedStore(db);
+    await store.open();
+    return store;
+  });
+});
 
 describe('opening', () => {
   test('[delayed-t38] finds the connection by its name', async () => {

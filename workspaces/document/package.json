@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-document",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The document store of Leyyo delayed jobs: jobs wait in a collection of a store of @leyyo/document",
   "keywords": [
     "leyyo",
@@ -66,9 +66,12 @@
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.90",
+    "@leyyo/delayed": "*",
     "@leyyo/document": "^2.0.19",
+    "@leyyo/document-cosmos": "^2.0.8",
     "@leyyo/document-couchbase": "^2.0.7",
-    "@leyyo/document-mongodb": "^2.0.9",
-    "@leyyo/delayed": "*"
+    "@leyyo/document-dynamodb": "^2.0.8",
+    "@leyyo/document-firestore": "^2.0.9",
+    "@leyyo/document-mongodb": "^2.0.9"
   }
 }

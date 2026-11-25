@@ -38,7 +38,8 @@ await delayedJobs.schedule(InvoiceReminderJob, {
 });
 ```
 
-`recordTies.of(entity, id, options)` takes an entity class with a repository in this service:
+`recordTies.of(entity, id, options)` takes an entity, by its class or its FQN, that this service
+keeps (a repository) or reads from another service (a remote, `pairSources.remote(...)`):
 
 | Option      | Meaning                                                                      |
 | ----------- | ---------------------------------------------------------------------------- |
@@ -61,9 +62,14 @@ runs. The skip is final: a record recovered from the trash after the job's time 
 job back (the user, 2026-11-25); one recovered before the time lets it run. The hooks of
 `@leyyo/delayed` hear `skipped` with the reason.
 
+A record of another service is read through its remote as its live portion: `field` is a field
+of the portion, there is no `revision` to expect, and a record that is removed or in the trash is
+`record-removed` (the remote does not tell them apart). A remote that cannot be reached fails the
+try, which is tried again.
+
 A job with checks of its own overrides `findSkipReason` and calls `super.findSkipReason(ctx)`
-first. A record of an entity without a repository in this service is a developer error
-(`leyyo.delayed.entity.no-repository`) when tied, and fails the try when the job runs.
+first. A record of an entity with neither a repository nor a remote in this service is a developer error
+(`leyyo.delayed.entity.no-source`) when tied, and fails the try when the job runs.
 
 ## Why the jobs are not entities
 

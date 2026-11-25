@@ -53,7 +53,10 @@ those of `@leyyo/document`; a job that kept changing under 5 tries is `DocumentC
 
 ## Testing
 
-The shared suite of `@leyyo/delayed/testing` runs on the memory store of `@leyyo/document` always,
-on MongoDB when `DOCUMENT_MONGODB_URL` is set (`my-mongo`) and on Couchbase when
-`DOCUMENT_COUCHBASE_URL` is set (`my-couchbase`), with the keys of the container catalog; the tests
-drop the collections they made. All three passed on 2026-11-25.
+The shared suite of `@leyyo/delayed/testing/suite` runs on the memory store of `@leyyo/document`
+always, and on each other store when its keys of the container catalog are set:
+`DOCUMENT_MONGODB_URL` (`my-mongo`), `DOCUMENT_COUCHBASE_URL` (`my-couchbase`),
+`FIRESTORE_EMULATOR_HOST` (`my-firestore-emulator`), `DOCUMENT_DYNAMODB_ENDPOINT` (`my-dynamodb`) and
+`DOCUMENT_COSMOS_ENDPOINT` (`my-cosmos`, or an account). The tests drop the collections they made;
+the Cosmos DB emulator (vnext preview) sometimes fails to delete its container (`E58P01`), which
+then stays in it. All six passed on 2026-11-26.

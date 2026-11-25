@@ -86,7 +86,9 @@ Every pod runs a runner: every `intervalMs` it claims the due jobs (at most `bat
 claim for `leaseMs` and holds it again every third of it while the job runs. Before `run` it asks
 `findSkipReason`: a reason skips the job for good. A failed try is tried again after a wait that
 doubles from `retryMs` up to 5 minutes; after `maxAttempts` the job is parked and logged as an error.
-A job of a class this process does not know is parked at once.
+A try that fails with the caller's own error (a 4xx but 408 and 429: a wrong message, a
+validation error) parks the job at once, since no later try mends it. A job of a class this
+process does not know is parked at once.
 
 Delivery is at least once: a pod that dies holds its jobs until their claims end, then another pod
 runs them again. A run is never stopped by a cancel; `ctx.signal` is aborted when the pod loses the
@@ -94,6 +96,25 @@ claim or stops.
 
 `delayedJobs.runDue(at?)` runs one round by hand: in tests, and on a platform without a long-running
 process (a scheduled entry point).
+
+## Handing a job to a queue
+
+A job that should run on the workers of a queue (their concurrency, their retries, another
+service) adds a queue job in its `run`; nothing else is needed:
+
+```ts
+@DelayedJob()
+export class InvoiceReminderJob extends BaseDelayedJob<{ invoiceId: string }> {
+  private readonly _mails = inject(MailDispatcher); // a @Dispatcher of @leyyo/queue
+
+  override async run(ctx: DelayedJobContext<{ invoiceId: string }>): Promise<void> {
+    await this._mails.reminder({ invoiceId: ctx.data.invoiceId }, { key: ctx.jobId });
+  }
+}
+```
+
+The delayed job's id as the queue job's `key` keeps one queue job per delayed job when a try runs
+twice (`AddInput.key` of `@leyyo/queue`).
 
 ## Settings
 
@@ -134,7 +155,8 @@ Developer errors: `leyyo.delayed.no-store`, `store-set`, `not-a-job`, `duplicate
 
 ```ts
 import { delayedJobs } from '@leyyo/delayed';
-import { delayedStoreSuite, memoryDelayedStore } from '@leyyo/delayed/testing';
+import { memoryDelayedStore } from '@leyyo/delayed/testing';
+import { delayedStoreSuite } from '@leyyo/delayed/testing/suite'; // loads Vitest
 
 delayedJobs.use(memoryDelayedStore());
 await delayedJobs.schedule(InvoiceReminderJob, { delayMs: 3_600_000, data: { invoiceId: 'i1' } });

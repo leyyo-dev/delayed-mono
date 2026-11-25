@@ -1,7 +1,14 @@
 import type { AddOutcome } from '../add-outcome.ts';
 import type { ChangeOutcome } from '../change-outcome.ts';
 import type { ExistsPolicy } from '../exists-policy.ts';
-import type { ClaimDueOptions, DelayedJobRecord, DelayedStore, FailedTry } from '../store.ts';
+import type {
+  ClaimDueOptions,
+  DelayedJobRecord,
+  DelayedStore,
+  FailedTry,
+  PageRequest,
+  ParkedPage,
+} from '../store.ts';
 
 /** A record whose fields this store writes. */
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -125,6 +132,18 @@ class MemoryDelayedStore implements DelayedStore {
       this._jobs.delete(id);
     }
     return Promise.resolve();
+  }
+
+  listParked(page: PageRequest): Promise<ParkedPage> {
+    const parked = [...this._jobs.values()]
+      .filter((i) => i.parkedAt !== undefined)
+      .sort(
+        (a, b) => (b.parkedAt ?? '').localeCompare(a.parkedAt ?? '') || a.id.localeCompare(b.id),
+      );
+    return Promise.resolve({
+      items: parked.slice(page.offset, page.offset + page.limit).map((i) => structuredClone(i)),
+      total: parked.length,
+    });
   }
 
   /** Whether a pod holds the job's claim at `now`. */

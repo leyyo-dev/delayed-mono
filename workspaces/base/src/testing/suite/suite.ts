@@ -1,6 +1,6 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import type { DelayedJobRecord, DelayedStore } from '../store.ts';
+import type { DelayedJobRecord, DelayedStore } from '../../store.ts';
 
 const T0 = new Date('2026-11-26T09:00:00.000Z');
 const at = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);
@@ -168,6 +168,29 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       assert.equal(parked?.parkedAt, undefined);
       assert.equal(parked?.attempt, 0);
       assert.equal(parked.runAt, at(5).toISOString());
+    });
+    test('[delayed-t59] lists the parked jobs, the latest parked first, a page at a time, with their total', async () => {
+      const store = await create();
+      for (const id of ['a', 'b', 'c', 'waiting']) {
+        await store.add(recordOf(id, 0), 'keep', T0);
+      }
+      await store.claimDue({ now: T0, limit: 3, owner: 'p1', until: at(60) });
+      await store.park('a', 'p1', at(1), { attempt: 3, lastError: error });
+      await store.park('b', 'p1', at(3), { attempt: 3, lastError: error });
+      await store.park('c', 'p1', at(2), { attempt: 3, lastError: error });
+      const first = await store.listParked({ limit: 2, offset: 0 });
+      assert.equal(first.total, 3);
+      assert.deepEqual(
+        first.items.map((i) => i.id),
+        ['b', 'c'],
+      );
+      assert.deepEqual(first.items[0]?.lastError, error);
+      const second = await store.listParked({ limit: 2, offset: 2 });
+      assert.deepEqual(
+        second.items.map((i) => i.id),
+        ['a'],
+      );
+      assert.equal((await store.listParked({ limit: 10, offset: 5 })).items.length, 0);
     });
   });
 }

@@ -116,15 +116,24 @@ cache):
   same results (trashed, recovered, removed) with no reverse index, no worker, no store of its own
   and any store of `@leyyo/delayed`, and it also sees a record that is live but moved on, which
   relations cannot. The cost: a job of a deleted record waits until its time, then it is skipped.
-- Only entities with a repository in the service; a record of another service is not checked yet.
+- A record of another service is read through its remote (`pairSources`) as its live portion:
+  removed or in the trash is `record-removed`, a field of the portion can be expected, a revision
+  cannot (2026-11-26).
 
 ## 6. Who uses it
 
-- leyyo/flow-mono: the timed moves of a state and the waits of the engine (flow-18); the deadlines of a saga of
-  `@leyyo/flow-saga` (flow-28, flow-29).
-- leyyo/sms-mono: `sendAt` where the provider cannot schedule (Vonage, ACS, Huawei; Telnyx only 5
-  minutes to 5 days ahead), and a reminder that must go when its record is deleted (a provider's
-  schedule cannot be cancelled by a record).
-- leyyo/email-mono: a mail sent at a time.
-- impala: the write journal, the access refreshes and the webhook deliveries of iam-mono (the former
-  entity-560).
+- leyyo/flow-mono: the timed moves of a state and the waits of the engine (flow-18); the deadlines
+  of a saga of `@leyyo/flow-saga` (flow-28, flow-29).
+- leyyo/sms-mono and leyyo/email-mono (built 2026-11-26): `smsSchedule.send` of `@leyyo/sms/delayed`
+  and `emailSchedule.send` of `@leyyo/email/delayed` send a message at a time through the
+  connection of its name, whatever driver it has then (the user: agnostic, the developer installs
+  the drivers), optionally tied to records. `@leyyo/delayed` is an optional peer of their bases.
+- A job that should run on a queue's workers adds the queue job in its `run` (README of
+  `@leyyo/delayed`, "Handing a job to a queue"); no feature of its own (the user, 2026-11-26).
+- impala: the write journal, the access refreshes and the webhook deliveries of iam-mono (the
+  former entity-560).
+
+## 7. Failures that no try mends
+
+A try that fails with the caller's own error (a 4xx status but 408 and 429: a wrong message, a
+validation error) parks the job at once instead of trying it `maxAttempts` times (2026-11-26).
