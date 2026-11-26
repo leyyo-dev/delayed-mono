@@ -174,7 +174,16 @@ class SqlDelayedStore implements DelayedStore {
       [id],
     );
     const [row] = rows;
-    return row === undefined ? undefined : this._record(row);
+    if (row === undefined) {
+      return undefined;
+    }
+    const record = this._record(row);
+    const refs = await this._run(
+      'SELECT ref FROM delayed_job_refs WHERE job_id = {1} ORDER BY ref',
+      [id],
+    );
+    const found = refs.rows.map((i) => (i as unknown as { readonly ref: string }).ref);
+    return found.length === 0 ? record : { ...record, refs: found };
   }
 
   async cancel(id: string, now: Date): Promise<ChangeOutcome> {

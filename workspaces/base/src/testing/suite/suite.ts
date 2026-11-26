@@ -207,6 +207,11 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       await store.add(recordOf('other', 100, { refs: ['shop.Order||o2'] }), 'keep', T0);
       assert.deepEqual([...(await store.findByRef('shop.Order||o1'))].sort(), ['a', 'b', 'c']);
       assert.deepEqual(await store.findByRef('shop.Customer||c1'), ['b']);
+      assert.deepEqual([...((await store.find('b'))?.refs ?? [])].sort(), [
+        'shop.Customer||c1',
+        'shop.Order||o1',
+      ]);
+      assert.equal((await store.find('other'))?.refs?.length, 1);
       await store.claimDue({ now: T0, limit: 1, owner: 'p1', until: at(60) });
       await store.remove('a', 'p1');
       await store.cancel('b', at(1));

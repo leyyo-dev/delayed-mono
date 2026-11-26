@@ -110,10 +110,17 @@ export interface DelayedJobs {
    */
   listParked(page?: { readonly limit?: number; readonly offset?: number }): Promise<ParkedJobs>;
   /**
-   * Claims the jobs due at `at` (now by default), at most a batch, and runs them; what the timer of
-   * the runner does every round, and what a test or a scheduled entry point calls.
+   * Claims the jobs due at `at` (now by default), at most a batch, and runs them: one round, what
+   * the timer of the runner does; a test calls it too. A platform's trigger calls `tick`.
    */
   runDue(at?: Date): Promise<DueRound>;
+  /**
+   * Runs rounds of due jobs until a round finds less than a batch or the deadline passes: what a
+   * platform's scheduled trigger calls where no process keeps a timer (`DelayedSettings.isTimed:
+   * false`; a function, an edge isolate). Gives what the rounds did, summed. The jobs that come due
+   * after it wait for the next tick, so the trigger's period is the precision.
+   */
+  tick(options?: { readonly at?: Date; readonly deadline?: Date }): Promise<DueRound>;
   /**
    * Opens the store and starts the runner's timer; done by the lifecycle (`DelayedHost`). Before it
    * opens the store it makes its schema when `schemaSteps.isOnStart` says so

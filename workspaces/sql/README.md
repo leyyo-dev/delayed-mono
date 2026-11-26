@@ -68,10 +68,11 @@ delayedJobs.use(sqlDelayedStore('main')); // a name, a token or the connection i
 missing; without it a missing table stops the start (`leyyo.delayed.sql.missing-table`), and DevOps
 creates it with the SQL below.
 
-## Table
+## Tables
 
-`shouldCreateTables` writes the table of each database (the `ddl` of `src/dialects.ts`). PostgreSQL
-(CockroachDB and YugabyteDB the same; SQLite uses `TEXT` for times and JSON):
+The schema step `delayed` makes them (next section); `leyyo run core.schema --dry-run` prints the
+statements of the attached database (the `ddl` of `src/dialects.ts`). For PostgreSQL (CockroachDB
+and YugabyteDB the same; SQLite uses `TEXT` for times and JSON):
 
 ```sql
 CREATE TABLE IF NOT EXISTS delayed_jobs (
@@ -88,7 +89,16 @@ CREATE TABLE IF NOT EXISTS delayed_jobs (
   last_error JSONB
 );
 CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id) WHERE parked_at IS NULL;
+-- The jobs of each record reference (findByRef, RecordRemovedCanceller of @leyyo/delayed-entity).
+CREATE TABLE IF NOT EXISTS delayed_job_refs (
+  ref TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  PRIMARY KEY (ref, job_id)
+);
 ```
+
+The store needs both tables: one made by hand without `delayed_job_refs` stops the start
+(`leyyo.delayed.sql.missing-table`).
 
 ## The schema
 

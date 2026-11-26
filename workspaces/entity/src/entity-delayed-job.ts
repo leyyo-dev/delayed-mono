@@ -14,17 +14,14 @@ import { recordTies, type TiedJobData } from './record-ties.ts';
  * A job that has checks of its own overrides `findSkipReason` and calls `super.findSkipReason(ctx)`.
  */
 export class EntityDelayedJob<D extends TiedJobData = TiedJobData> extends BaseDelayedJob<D> {
-  /**
-   * Reads the job's records from their store and gives the reason to skip it
-   * (`RecordSkipReason`), or `undefined` when it runs (`recordTies.check`).
-   */
   /** The references of its records, so `RecordRemovedCanceller` cancels it once one is removed. */
   override refsOf(data: D): readonly string[] {
     return data.records.map((i) => recordTies.refOf(i));
   }
 
   /**
-   *
+   * Reads the job's records from their store and gives the reason to skip it
+   * (`RecordSkipReason`), or `undefined` when it runs (`recordTies.check`).
    */
   override findSkipReason(ctx: DelayedJobContext<D>): Promise<string | undefined> {
     return recordTies.check(ctx.data);

@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import {
   BadRequestError,
   ConflictError,
+  settings,
   DeveloperError,
   nameOf,
   ServiceUnavailableError,
@@ -13,6 +14,7 @@ import {
   DelayedJob,
   DelayedJobNotFoundError,
   DelayedJobRunningError,
+  DelayedSettings,
   delayedJobs,
   InvalidRunAtError,
   type DelayedJobContext,
@@ -80,11 +82,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  settings.$testReset();
   delayedJobs.$testReset();
   ran.length = 0;
   contexts.length = 0;
   finished.length = 0;
 });
+
+/** Sets delayed settings for a test; the first read loads them, so it comes before the set. */
+const setSettings = (values: Partial<DelayedSettings>): void => {
+  settings.get(DelayedSettings);
+  settings.$testSet(DelayedSettings, values);
+};
 
 /** Waits until the hooks heard `count` events; they are sent without waiting. */
 const heard = async (count: number): Promise<void> => {
@@ -345,5 +354,34 @@ describe('delayed jobs', () => {
     const waiting = await delayedJobs.find(scheduled.id);
     assert.equal(waiting?.attempt, 1);
     assert.equal(waiting.parkedAt, undefined);
+  });
+
+  test('[delayed-t72] tick runs rounds until one finds less than a batch', async () => {
+    setSettings({ batchSize: 2 });
+    for (const name of ['a', 'b', 'c', 'd', 'e']) {
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name } });
+    }
+    const total = await delayedJobs.tick({ at: later(1000) });
+    assert.equal(total.ran, 5);
+    assert.deepEqual([...ran].sort(), ['a', 'b', 'c', 'd', 'e']);
+  });
+
+  test('[delayed-t73] tick stops at its deadline', async () => {
+    setSettings({ batchSize: 1 });
+    for (const name of ['a', 'b', 'c']) {
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name } });
+    }
+    const total = await delayedJobs.tick({ at: later(1000), deadline: new Date(0) });
+    assert.equal(total.ran, 1);
+  });
+
+  test('[delayed-t74] without isTimed the started runner runs nothing on its own', async () => {
+    setSettings({ isTimed: false });
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'untimed' } });
+    await delayedJobs.start();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await delayedJobs.stop();
+    assert.deepEqual(ran, []);
+    assert.equal((await delayedJobs.tick({ at: later(1000) })).ran, 1);
   });
 });
