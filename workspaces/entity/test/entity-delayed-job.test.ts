@@ -9,17 +9,23 @@ import {
   type DelayedJobFinished,
 } from '@leyyo/delayed';
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
-import { EntityDelayedJob, recordTies, type TiedJobData } from '@leyyo/delayed-entity';
+import {
+  EntityDelayedJob,
+  RecordRemovedCanceller,
+  recordTies,
+  type TiedJobData,
+} from '@leyyo/delayed-entity';
 import {
   Entity,
   entityContext,
   entityStores,
+  OutboxRelay,
   pairSources,
   repositories,
   type EntityDocument,
   type Repo,
 } from '@leyyo/entity';
-import { MemoryEntityStore, repoOf } from '@leyyo/entity/testing';
+import { drainOutbox, MemoryEntityStore, repoOf } from '@leyyo/entity/testing';
 
 @Entity('test.billing.Invoice')
 class Invoice {
@@ -217,5 +223,33 @@ describe('jobs tied to records', () => {
       () => recordTies.of('test.crm.Customer', 'c1', { revision: 3 }),
       (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.delayed.entity.invalid-tie',
     );
+  });
+
+  test('[delayed-t69] keeps the reference of each record with the job, isolation included', async () => {
+    const id = await invoice();
+    const scheduled = await remind({
+      records: [
+        recordTies.of(Invoice, id),
+        recordTies.of(Invoice, 'x', { isolation: { b: '2', a: '1' } }),
+      ],
+    });
+    assert.deepEqual((await delayedJobs.find(scheduled.id))?.refs, [
+      `test.billing.Invoice||${id}`,
+      'test.billing.Invoice|a=1,b=2|x',
+    ]);
+  });
+
+  test('[delayed-t70] cancels the jobs of a record removed for good at once, not of a trashed one', async () => {
+    const removed = await invoice();
+    const trashed = await invoice();
+    const gone = await remind({ records: [recordTies.of(Invoice, removed)] });
+    const kept = await remind({ records: [recordTies.of(Invoice, trashed)] });
+    const relay = new OutboxRelay({ handlers: [new RecordRemovedCanceller()] });
+    await drainOutbox(relay);
+    await invoices.remove(removed);
+    await invoices.trash(trashed);
+    await drainOutbox(relay);
+    assert.equal(await delayedJobs.find(gone.id), undefined);
+    assert.notEqual(await delayedJobs.find(kept.id), undefined);
   });
 });

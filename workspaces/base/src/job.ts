@@ -122,6 +122,16 @@ export class BaseDelayedJob<D = unknown> {
   }
 
   /**
+   * The references of the records the job is tied to, kept with the job so the jobs of a removed
+   * record can be cancelled at once (`delayedJobs.cancelByRef`); none by default. Called on the
+   * prototype when the job is scheduled, so it reads only `data`.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the base ties to no record; it takes the data so that every override can
+  refsOf(_data: D): readonly string[] {
+    return [];
+  }
+
+  /**
    * Asked right before `run`, after the job was claimed: a reason skips the job for good (it is
    * removed and its hooks hear `skipped` with the reason); `undefined` runs it. A job whose record
    * is gone or moved on says so here. Runs nothing by default.

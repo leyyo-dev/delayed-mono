@@ -34,10 +34,15 @@ class MemoryDelayedStore implements DelayedStore {
     if (policy === 'keep' || this._isRunning(stored, now)) {
       return Promise.resolve('kept');
     }
-    this._jobs.set(record.id, {
+    const replaced: Mutable<DelayedJobRecord> = {
       ...this._waiting(stored),
       runAt: record.runAt,
       data: structuredClone(record.data),
+    };
+    delete replaced.refs;
+    this._jobs.set(record.id, {
+      ...replaced,
+      ...(record.refs === undefined ? {} : { refs: [...record.refs] }),
     });
     return Promise.resolve('replaced');
   }
@@ -132,6 +137,12 @@ class MemoryDelayedStore implements DelayedStore {
       this._jobs.delete(id);
     }
     return Promise.resolve();
+  }
+
+  findByRef(ref: string): Promise<readonly string[]> {
+    return Promise.resolve(
+      [...this._jobs.values()].filter((i) => i.refs?.includes(ref) === true).map((i) => i.id),
+    );
   }
 
   listParked(page: PageRequest): Promise<ParkedPage> {

@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS delayed_jobs (
 CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id) WHERE parked_at IS NULL;
 ```
 
+## The schema
+
+The table (or collection) and its index are the step `delayed` of `leyyo run core.schema` of
+`@leyyo/core`, and are made at the start where `schemaSteps.isOnStart` says so (README of
+`@leyyo/delayed`, "The schema"). `shouldCreateTables: true` makes them whenever the store opens instead.
+
 ## How it works
 
 - A job's id is its primary key.

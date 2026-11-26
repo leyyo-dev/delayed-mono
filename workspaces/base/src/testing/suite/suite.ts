@@ -192,5 +192,28 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       );
       assert.equal((await store.listParked({ limit: 10, offset: 5 })).items.length, 0);
     });
+    test('[delayed-t67] finds the jobs of a record reference, and forgets those removed, cancelled or replaced without it', async () => {
+      const store = await create();
+      if (store.findByRef === undefined) {
+        return;
+      }
+      await store.add(recordOf('a', 0, { refs: ['shop.Order||o1'] }), 'keep', T0);
+      await store.add(
+        recordOf('b', 100, { refs: ['shop.Order||o1', 'shop.Customer||c1'] }),
+        'keep',
+        T0,
+      );
+      await store.add(recordOf('c', 100, { refs: ['shop.Order||o1'] }), 'keep', T0);
+      await store.add(recordOf('other', 100, { refs: ['shop.Order||o2'] }), 'keep', T0);
+      assert.deepEqual([...(await store.findByRef('shop.Order||o1'))].sort(), ['a', 'b', 'c']);
+      assert.deepEqual(await store.findByRef('shop.Customer||c1'), ['b']);
+      await store.claimDue({ now: T0, limit: 1, owner: 'p1', until: at(60) });
+      await store.remove('a', 'p1');
+      await store.cancel('b', at(1));
+      await store.add(recordOf('c', 200, { refs: ['shop.Order||o9'] }), 'replace', at(1));
+      assert.deepEqual(await store.findByRef('shop.Order||o1'), []);
+      assert.deepEqual(await store.findByRef('shop.Order||o9'), ['c']);
+      assert.deepEqual(await store.findByRef('shop.Order||none'), []);
+    });
   });
 }

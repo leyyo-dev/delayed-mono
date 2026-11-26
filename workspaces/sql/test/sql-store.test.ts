@@ -122,10 +122,12 @@ for (const server of SERVERS) {
       ...(env['password'] === undefined ? {} : { password: env['password'] }),
     });
     await db.connect();
-    try {
-      await db.execute('DROP TABLE delayed_jobs');
-    } catch {
-      // Not there yet.
+    for (const table of ['delayed_jobs', 'delayed_job_refs']) {
+      try {
+        await db.execute(`DROP TABLE ${table}`);
+      } catch {
+        // Not there yet.
+      }
     }
     const store = sqlDelayedStore(db, { shouldCreateTables: true });
     await store.open();
@@ -182,6 +184,7 @@ describe.skipIf(spannerHost === undefined)('spanner', () => {
       throw new TypeError('the Spanner connection did not open');
     }
     await db.execute('DELETE FROM delayed_jobs WHERE true', {});
+    await db.execute('DELETE FROM delayed_job_refs WHERE true', {});
     const store = sqlDelayedStore(db);
     await store.open();
     return store;
@@ -209,5 +212,20 @@ describe('opening', () => {
       sqlDelayedStore('nope').open(),
       testMatch.error({ code: 'leyyo.delayed.sql.not-found' }),
     );
+  });
+
+  test('[delayed-t66] the schema step makes the table, so a store without shouldCreateTables opens', async () => {
+    const db = await sqlite();
+    const store = sqlDelayedStore(db);
+    assert.ok(
+      (await store.planSchema?.())?.[0]?.startsWith('CREATE TABLE IF NOT EXISTS delayed_jobs'),
+    );
+    await assert.rejects(
+      store.open(),
+      testMatch.error({ code: 'leyyo.delayed.sql.missing-table' }),
+    );
+    await store.applySchema?.();
+    await store.applySchema?.();
+    await store.open();
   });
 });

@@ -54,6 +54,16 @@ export interface RecordTies {
    * neither a repository nor a remote of (the try fails, and the job is parked after its last try).
    */
   check(data: TiedJobData): Promise<RecordSkipReason | undefined>;
+  /**
+   * The reference of a record, the same for a tie and for an event of the record
+   * (`{entity}|{isolation}|{id}`, the isolation values sorted by name): what `refsOf` keeps with a
+   * job and `delayedJobs.cancelByRef` looks for.
+   */
+  refOf(record: {
+    readonly entity: string;
+    readonly id: string;
+    readonly isolation?: EntityIsolation;
+  }): string;
 }
 
 const log = logger.named('leyyo.delayed.entity.RecordTies');
@@ -99,6 +109,18 @@ class RecordTiesImpl implements RecordTies {
       ...(options.revision === undefined ? {} : { revision: options.revision }),
       ...(options.field === undefined ? {} : { field: options.field, values: options.values }),
     };
+  }
+
+  refOf(record: {
+    readonly entity: string;
+    readonly id: string;
+    readonly isolation?: EntityIsolation;
+  }): string {
+    const isolation = Object.entries(record.isolation ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, value]) => `${name}=${value}`)
+      .join(',');
+    return `${record.entity}|${isolation}|${record.id}`;
   }
 
   async check(data: TiedJobData): Promise<RecordSkipReason | undefined> {

@@ -33,6 +33,12 @@ delayedJobs.use(documentDelayedStore('main')); // a name, a token or the store i
 Without `shouldCreateCollections` DevOps creates the collection and an index on `availableAt`
 (`ix_delayed_jobs_available`).
 
+## The schema
+
+The table (or collection) and its index are the step `delayed` of `leyyo run core.schema` of
+`@leyyo/core`, and are made at the start where `schemaSteps.isOnStart` says so (README of
+`@leyyo/delayed`, "The schema"). `shouldCreateCollections: true` makes them whenever the store opens instead.
+
 ## How it works
 
 - A document is the job's record plus `availableAt`: when a pod may claim it. It is the job's
@@ -58,5 +64,5 @@ always, and on each other store when its keys of the container catalog are set:
 `DOCUMENT_MONGODB_URL` (`my-mongo`), `DOCUMENT_COUCHBASE_URL` (`my-couchbase`),
 `FIRESTORE_EMULATOR_HOST` (`my-firestore-emulator`), `DOCUMENT_DYNAMODB_ENDPOINT` (`my-dynamodb`) and
 `DOCUMENT_COSMOS_ENDPOINT` (`my-cosmos`, or an account). The tests drop the collections they made;
-the Cosmos DB emulator (vnext preview) sometimes fails to delete its container (`E58P01`), which
-then stays in it. All six passed on 2026-11-26.
+the Cosmos DB emulator (vnext preview) sometimes fails with errors of its own (`E58P01` when it
+deletes its container, "cannot drop portal" on an insert under load), which are its own, not the store's. All six passed on 2026-11-26.

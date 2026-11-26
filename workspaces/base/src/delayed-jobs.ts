@@ -5,6 +5,8 @@ import {
   HookSet,
   logger,
   messaging,
+  config,
+  schemaSteps,
   registry,
   settings,
   systemInfo,
@@ -17,6 +19,7 @@ import type { ChangeOutcome } from './change-outcome.ts';
 import { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 import type { DelayedJobOutcome } from './delayed-job-outcome.ts';
 import { DelayedJobRunningError } from './delayed-job-running.error.ts';
+import { DelayedSchemaConfig } from './config/delayed-schema.config.ts';
 import { DelayedSettings } from './delayed.settings.ts';
 import type { ExistsPolicy } from './exists-policy.ts';
 import type { DelayedJobFinished, DelayedJobHook } from './hook.ts';
@@ -95,6 +98,12 @@ export interface DelayedJobs {
   /** The job, or `undefined`. */
   find(id: string): Promise<DelayedJobRecord | undefined>;
   /**
+   * Cancels the waiting jobs tied to the record of the reference (`refsOf` of their class), e.g.
+   * when the record was removed; gives how many were cancelled. A job that started finishes; a
+   * store without `findByRef` cancels nothing, and its jobs are skipped at their time.
+   */
+  cancelByRef(ref: string): Promise<number>;
+  /**
    * The parked jobs, the latest parked first, for a developer to look at; `reschedule` lets one
    * wait again, `cancel` removes it. `limit` is 1 to 100 (20 by default) and `offset` 0 or more;
    * a value outside is corrected, never refused (`pag.2.7`).
@@ -105,8 +114,16 @@ export interface DelayedJobs {
    * the runner does every round, and what a test or a scheduled entry point calls.
    */
   runDue(at?: Date): Promise<DueRound>;
-  /** Opens the store and starts the runner's timer; done by the lifecycle (`DelayedHost`). */
+  /**
+   * Opens the store and starts the runner's timer; done by the lifecycle (`DelayedHost`). Before it
+   * opens the store it makes its schema when `schemaSteps.isOnStart` says so
+   * (`DELAYED_SCHEMA_ON_START`, else `SCHEMA_ON_START`, else in `development` and `test`).
+   */
   start(): Promise<void>;
+  /** What the schema step `delayed` would make: the plan of the store, `[]` without a store. */
+  planSchema(): Promise<readonly string[]>;
+  /** Makes the schema of the store (the step `delayed` of `leyyo run core.schema`); nothing without one. */
+  applySchema(): Promise<void>;
   /** Stops the timer, aborts the running jobs' signals and waits for them. */
   stop(): Promise<void>;
   /** Whether a store was given. */
@@ -131,13 +148,16 @@ interface TryEnd {
   readonly outcome: DelayedJobOutcome;
   readonly reason?: string;
   readonly error?: DelayedJobError;
-  /** A failure that no later try mends (a 4xx but 408 and 429): parked at once. */
+  /** A failure that no later try mends (a 4xx but 408, 409 and 429): parked at once. */
   readonly isFinal?: boolean;
 }
 
-/** Whether an error of the status is the caller's own, which no later try mends. */
+/**
+ * Whether an error of the status is the caller's own, which no later try mends: a 4xx but 408
+ * (timeout), 409 (a conflict, e.g. a revision that moved: a later try reads again) and 429.
+ */
 const isFinalStatus = (status: number): boolean =>
-  status >= 400 && status < 500 && status !== 408 && status !== 429;
+  status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
 
 const log = logger.named('leyyo.delayed.DelayedJobs');
 
@@ -203,11 +223,14 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     const store = await this._open();
     const now = new Date();
+    const data = inputTool.jsonOf(input.data);
+    const refs = (known.cls.prototype as BaseDelayedJob).refsOf(data);
     const record: DelayedJobRecord = {
       id: input.key === undefined ? jobIds.create() : jobIds.keyed(known.id, input.key),
       job: known.id,
       ...(input.key === undefined ? {} : { key: input.key }),
-      data: inputTool.jsonOf(input.data),
+      ...(refs.length === 0 ? {} : { refs: [...new Set(refs)] }),
+      data,
       runAt: runAt.toISOString(),
       createdAt: now.toISOString(),
       attempt: 0,
@@ -240,6 +263,20 @@ class DelayedJobsImpl implements DelayedJobs {
       this._finished(found, found.attempt + 1, { outcome: 'cancelled' });
     }
     return outcome;
+  }
+
+  async cancelByRef(ref: string): Promise<number> {
+    const store = await this._open();
+    if (store.findByRef === undefined) {
+      return 0;
+    }
+    let count = 0;
+    for (const id of await store.findByRef(ref)) {
+      if ((await this.cancel(id)) === 'done') {
+        count++;
+      }
+    }
+    return count;
   }
 
   async find(id: string): Promise<DelayedJobRecord | undefined> {
@@ -279,6 +316,25 @@ class DelayedJobsImpl implements DelayedJobs {
     return round;
   }
 
+  async tick(options: { readonly at?: Date; readonly deadline?: Date } = {}): Promise<DueRound> {
+    const total = emptyRound();
+    const batchSize = Math.max(1, settings.get(DelayedSettings).batchSize);
+    for (;;) {
+      const round = await this.runDue(options.at ?? new Date());
+      let count = 0;
+      for (const outcome of Object.keys(round) as DelayedJobOutcome[]) {
+        total[outcome] += round[outcome];
+        count += round[outcome];
+      }
+      if (
+        count < batchSize ||
+        (options.deadline !== undefined && Date.now() >= options.deadline.getTime())
+      ) {
+        return total;
+      }
+    }
+  }
+
   async start(): Promise<void> {
     if (this._isStarted) {
       return;
@@ -292,10 +348,28 @@ class DelayedJobsImpl implements DelayedJobs {
     for (const cls of registry.classesBy(delayedJobDef)) {
       jobCatalog.know(cls);
     }
+    // Only a store with a schema of its own asks the config, so a store of a test needs none.
+    if (
+      this._store.applySchema !== undefined &&
+      schemaSteps.isOnStart(config.get(DelayedSchemaConfig).onStart)
+    ) {
+      await this._store.applySchema();
+    }
     await this._open();
     this._isStarted = true;
-    log.info('started', { store: this._store.name, jobs: jobCatalog.ids });
-    this._next(0);
+    const isTimed = settings.get(DelayedSettings).isTimed;
+    log.info('started', { store: this._store.name, jobs: jobCatalog.ids, isTimed });
+    if (isTimed) {
+      this._next(0);
+    }
+  }
+
+  async planSchema(): Promise<readonly string[]> {
+    return (await this._store?.planSchema?.()) ?? [];
+  }
+
+  async applySchema(): Promise<void> {
+    await this._store?.applySchema?.();
   }
 
   async stop(): Promise<void> {
@@ -519,6 +593,13 @@ class DelayedJobsImpl implements DelayedJobs {
 
 /** The delayed jobs of the process: `delayedJobs.schedule(InvoiceReminderJob, { ... })`. */
 export const delayedJobs: DelayedJobs = new DelayedJobsImpl();
+
+// The step `delayed` of `leyyo run core.schema`, the one deploy step of every package's schema.
+schemaSteps.add({
+  name: 'delayed',
+  plan: () => delayedJobs.planSchema(),
+  apply: () => delayedJobs.applySchema(),
+});
 
 // Back to the start in a test: testResets.$testRun() of @leyyo/core.
 testResets.register('leyyo.delayed.delayedJobs', () => {

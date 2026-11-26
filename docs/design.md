@@ -82,9 +82,10 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   hears `skipped` with the reason (leyyo/flow-mono needs it, flow-18).
 - **Ends.** A job that ran, was skipped or was cancelled is removed. A job of a class this process
   does not know (an older or a newer deploy) is parked at once, never claimed again and again.
-- **Precision** is the interval: a second by default. On an edge platform the runner runs on the
-  scheduled entry point (common-215) with `runDue(at)`, and the precision is the platform's tick
-  (a minute). Below a second, use a queue.
+- **Precision** is the interval: a second by default. Where no process keeps running
+  (`DelayedSettings.isTimed: false`), the platform's trigger calls `delayedJobs.tick(...)`, later
+  through the scheduled entry point of core (common-215), and the precision is its period (a
+  minute). Below a second, use a queue.
 - **Where the work goes.** By default the runner calls `run` in its pod, with a concurrency limit;
   a job may be handed to a queue of leyyo/queue-mono instead when it is due (todo).
 - **Metrics**: `delayed_jobs_lag_seconds` (now minus `runAt` at the start), `delayed_jobs_total`
@@ -135,5 +136,23 @@ cache):
 
 ## 7. Failures that no try mends
 
-A try that fails with the caller's own error (a 4xx status but 408 and 429: a wrong message, a
+A try that fails with the caller's own error (a 4xx status but 408, 409 and 429: a wrong message, a
 validation error) parks the job at once instead of trying it `maxAttempts` times (2026-11-26).
+
+## 8. The schema (2026-11-26)
+
+The table or collection of the store is the schema step `delayed` of `@leyyo/core` 2.0.95
+(`schemaSteps`): one deploy step, `leyyo run core.schema`, makes it with the steps of the other
+packages (impala/iam-mono asked for it). A store has `planSchema` and `applySchema`; the runner
+applies it before it opens the store at the start when `schemaSteps.isOnStart` says so
+(`DELAYED_SCHEMA_ON_START`, else `SCHEMA_ON_START`, else in `development` and `test`).
+`shouldCreateTables` / `shouldCreateCollections` stay: they make it whenever the store opens.
+
+## 9. Cancelling at once (2026-11-26)
+
+A job keeps the references of its records (`refs`, from `refsOf` of its class; `{entity}|
+{isolation}|{id}` for `EntityDelayedJob`), and a store finds the jobs of a reference
+(`findByRef`: the table `delayed_job_refs` in SQL, an indexed list field in a document store).
+`RecordRemovedCanceller` of `@leyyo/delayed-entity` hears `{entity}.record-removed` (hub, mode
+`shared`, or the outbox relay) and cancels them with `delayedJobs.cancelByRef`. Optional: the check
+before `run` skips them anyway; it only saves the room they take. A trashed record keeps its jobs.

@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { BadRequestError, DeveloperError, nameOf, ServiceUnavailableError } from '@leyyo/core';
+import {
+  BadRequestError,
+  ConflictError,
+  DeveloperError,
+  nameOf,
+  ServiceUnavailableError,
+} from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   BaseDelayedJob,
@@ -41,6 +47,24 @@ class FailingJob extends BaseDelayedJob<{ n: number }> {
 class WrongDataJob extends BaseDelayedJob<{ n: number }> {
   override run(): Promise<void> {
     return Promise.reject(new BadRequestError('Wrong data'));
+  }
+}
+
+@DelayedJob()
+class OrderReminderJob extends BaseDelayedJob<{ order: string }> {
+  override refsOf(data: { order: string }): readonly string[] {
+    return [`shop.Order||${data.order}`];
+  }
+
+  override run(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+@DelayedJob()
+class ConflictJob extends BaseDelayedJob<{ n: number }> {
+  override run(): Promise<void> {
+    return Promise.reject(new ConflictError('The revision moved'));
   }
 }
 
@@ -293,5 +317,33 @@ describe('delayed jobs', () => {
     const parked = await delayedJobs.find(scheduled.id);
     assert.equal(parked?.attempt, 1);
     assert.equal(parked.lastError?.name, 'BadRequestError');
+  });
+
+  test('[delayed-t68] cancels the waiting jobs of a record reference at once', async () => {
+    const a = await delayedJobs.schedule(OrderReminderJob, {
+      delayMs: HOUR,
+      data: { order: 'o1' },
+    });
+    const b = await delayedJobs.schedule(OrderReminderJob, {
+      delayMs: HOUR,
+      data: { order: 'o1' },
+    });
+    const other = await delayedJobs.schedule(OrderReminderJob, {
+      delayMs: HOUR,
+      data: { order: 'o2' },
+    });
+    assert.deepEqual((await delayedJobs.find(a.id))?.refs, ['shop.Order||o1']);
+    assert.equal(await delayedJobs.cancelByRef('shop.Order||o1'), 2);
+    assert.equal(await delayedJobs.find(a.id), undefined);
+    assert.equal(await delayedJobs.find(b.id), undefined);
+    assert.notEqual(await delayedJobs.find(other.id), undefined);
+  });
+
+  test('[delayed-t71] tries a conflict (409) again, since a later try reads again', async () => {
+    const scheduled = await delayedJobs.schedule(ConflictJob, { delayMs: 0, data: { n: 1 } });
+    assert.equal((await delayedJobs.runDue(later(1000))).failed, 1);
+    const waiting = await delayedJobs.find(scheduled.id);
+    assert.equal(waiting?.attempt, 1);
+    assert.equal(waiting.parkedAt, undefined);
   });
 });

@@ -15,6 +15,7 @@ export {
   type ScheduledJob,
   type ScheduleInput,
 } from './delayed-jobs.ts';
+export { DelayedSchemaConfig } from './config/delayed-schema.config.ts';
 export { DelayedSettings } from './delayed.settings.ts';
 export type { DelayedTime } from './input-tool.ts';
 export { ExistsPolicyItems, type ExistsPolicy } from './exists-policy.ts';

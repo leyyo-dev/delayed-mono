@@ -2,6 +2,7 @@ import './guard.ts';
 import './literals.ts';
 
 export { EntityDelayedJob } from './entity-delayed-job.ts';
+export { RecordRemovedCanceller } from './record-removed-canceller.ts';
 export { RecordSkipReasonItems, type RecordSkipReason } from './record-skip-reason.ts';
 export {
   recordTies,

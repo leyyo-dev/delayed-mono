@@ -17,8 +17,9 @@ import { DIALECTS, type Dialect } from './dialects.ts';
 /** Options of `sqlDelayedStore`. */
 export interface SqlDelayedStoreOptions {
   /**
-   * Creates the table and its index when they are missing; `false` by default: a missing table
-   * then stops the start, and DevOps creates it from the README.
+   * Creates the table and its index whenever the store opens. Without it the schema step `delayed`
+   * of `@leyyo/core` makes them (`leyyo run core.schema`, or at the start where
+   * `schemaSteps.isOnStart` says so), and a missing table stops the start.
    */
   readonly shouldCreateTables?: boolean;
 }
@@ -79,6 +80,35 @@ class SqlDelayedStore implements DelayedStore {
    * `leyyo.delayed.sql.unsupported-database`, `leyyo.delayed.sql.missing-table`.
    */
   async open(): Promise<void> {
+    const { db, d } = this._connect();
+    if (this._shouldCreateTables) {
+      for (const statement of d.ddl) {
+        await db.execute(statement);
+      }
+    } else {
+      await this._checkTable(db);
+    }
+  }
+
+  planSchema(): Promise<readonly string[]> {
+    return Promise.resolve(this._connect().d.ddl);
+  }
+
+  async applySchema(): Promise<void> {
+    const { db, d } = this._connect();
+    for (const statement of d.ddl) {
+      await db.execute(statement);
+    }
+  }
+
+  /**
+   * The connection of the reference and the dialect of its database, resolved once.
+   * @throws {DeveloperError} `leyyo.delayed.sql.unsupported-database` and those of `_resolve`.
+   */
+  private _connect(): { readonly db: SqlBase; readonly d: Dialect } {
+    if (this._db !== undefined && this._dialect !== undefined) {
+      return { db: this._db, d: this._dialect };
+    }
     const db = this._resolve();
     const dialect = DIALECTS[db.tech];
     if (dialect === undefined) {
@@ -96,13 +126,7 @@ class SqlDelayedStore implements DelayedStore {
     }
     this._db = db;
     this._dialect = dialect;
-    if (this._shouldCreateTables) {
-      for (const statement of dialect.ddl) {
-        await db.execute(statement);
-      }
-    } else {
-      await this._checkTable(db);
-    }
+    return { db, d: dialect };
   }
 
   async add(record: DelayedJobRecord, policy: ExistsPolicy, now: Date): Promise<AddOutcome> {
@@ -111,6 +135,7 @@ class SqlDelayedStore implements DelayedStore {
     if (d.insertIgnore === undefined) {
       try {
         await this._run(`INSERT ${insert}`, this._values(record, d));
+        await this._writeRefs(record);
         return 'added';
       } catch (e) {
         if (!(e instanceof SqlDuplicateError)) {
@@ -123,6 +148,7 @@ class SqlDelayedStore implements DelayedStore {
         this._values(record, d),
       );
       if (affected > 0) {
+        await this._writeRefs(record);
         return 'added';
       }
     }
@@ -134,7 +160,12 @@ class SqlDelayedStore implements DelayedStore {
         `claimed_until = NULL, parked_at = NULL, last_error = NULL WHERE id = {3} AND ${isIdle(4)}`,
       [d.toTime(record.runAt), JSON.stringify(record.data), record.id, d.toTime(now)],
     );
-    return affected > 0 ? 'replaced' : 'kept';
+    if (affected === 0) {
+      return 'kept';
+    }
+    await this._deleteRefs(record.id);
+    await this._writeRefs(record);
+    return 'replaced';
   }
 
   async find(id: string): Promise<DelayedJobRecord | undefined> {
@@ -152,7 +183,11 @@ class SqlDelayedStore implements DelayedStore {
       `DELETE FROM delayed_jobs WHERE id = {1} AND ${isIdle(2)}`,
       [id, d.toTime(now)],
     );
-    return affected > 0 ? 'done' : this._whyNot(id);
+    if (affected === 0) {
+      return this._whyNot(id);
+    }
+    await this._deleteRefs(id);
+    return 'done';
   }
 
   async reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome> {
@@ -200,7 +235,36 @@ class SqlDelayedStore implements DelayedStore {
   }
 
   async remove(id: string, owner: string): Promise<void> {
-    await this._run('DELETE FROM delayed_jobs WHERE id = {1} AND claimed_by = {2}', [id, owner]);
+    const { affected } = await this._run(
+      'DELETE FROM delayed_jobs WHERE id = {1} AND claimed_by = {2}',
+      [id, owner],
+    );
+    if (affected > 0) {
+      await this._deleteRefs(id);
+    }
+  }
+
+  async findByRef(ref: string): Promise<readonly string[]> {
+    const { rows } = await this._run('SELECT job_id FROM delayed_job_refs WHERE ref = {1}', [ref]);
+    return rows.map((i) => (i as unknown as { readonly job_id: string }).job_id);
+  }
+
+  /**
+   * Writes the references of a job. Not in the job's transaction: a reference left behind finds
+   * a job that is gone (its cancel finds nothing), and a missing one leaves the job to be skipped
+   * at its time, which `@leyyo/delayed-entity` does anyway.
+   */
+  private async _writeRefs(record: DelayedJobRecord): Promise<void> {
+    for (const ref of record.refs ?? []) {
+      await this._run('INSERT INTO delayed_job_refs (ref, job_id) VALUES ({1}, {2})', [
+        ref,
+        record.id,
+      ]);
+    }
+  }
+
+  private async _deleteRefs(id: string): Promise<void> {
+    await this._run('DELETE FROM delayed_job_refs WHERE job_id = {1}', [id]);
   }
 
   async listParked(page: PageRequest): Promise<ParkedPage> {
@@ -332,11 +396,12 @@ class SqlDelayedStore implements DelayedStore {
   private async _checkTable(db: SqlBase): Promise<void> {
     try {
       await this._run(`SELECT ${COLUMNS.join(', ')} FROM delayed_jobs WHERE 1 = 0`, []);
+      await this._run('SELECT ref, job_id FROM delayed_job_refs WHERE 1 = 0', []);
     } catch (e) {
       if (e instanceof SqlQueryError) {
         const error = new DeveloperError(
           'leyyo.delayed.sql.missing-table',
-          'The table delayed_jobs is missing or lacks columns; create it (README) or set shouldCreateTables',
+          'The tables delayed_jobs and delayed_job_refs are missing or lack columns; make them with the schema step delayed (README) or set shouldCreateTables',
           {
             database: db.name,
             hint: 'The store reads and writes delayed_jobs with the columns of its README; it does not create the table unless asked.',

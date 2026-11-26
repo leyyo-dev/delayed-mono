@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-document",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The document store of Leyyo delayed jobs: jobs wait in a collection of a store of @leyyo/document",
   "keywords": [
     "leyyo",
@@ -55,7 +55,7 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.90",
+    "@leyyo/core": "^2.0.95",
     "@leyyo/delayed": "^0.1.0",
     "@leyyo/document": "^2.0.19"
   },
@@ -65,7 +65,7 @@
     }
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.90",
+    "@leyyo/core": "^2.0.95",
     "@leyyo/delayed": "*",
     "@leyyo/document": "^2.0.19",
     "@leyyo/document-cosmos": "^2.0.8",

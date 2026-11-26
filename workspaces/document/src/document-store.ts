@@ -26,8 +26,9 @@ export interface DocumentDelayedStoreOptions {
   /** The collection of the jobs; `delayed_jobs` by default. */
   readonly collection?: string;
   /**
-   * Creates the collection and its index when they are missing (`ensureCollection`,
-   * `ensureIndex`); `false` by default: DevOps creates them, as the README says.
+   * Creates the collection and its index whenever the store opens (`ensureCollection`,
+   * `ensureIndex`). Without it the schema step `delayed` of `@leyyo/core` makes them
+   * (`leyyo run core.schema`, or at the start where `schemaSteps.isOnStart` says so).
    */
   readonly shouldCreateCollections?: boolean;
 }
@@ -89,6 +90,7 @@ class DocumentDelayedStore implements DelayedStore {
   private readonly _collectionName: string;
   private readonly _shouldCreate: boolean;
   private _collection: DocumentCollection | undefined;
+  private _resolved: DocumentCollection | undefined;
 
   constructor(ref: DocumentRef, options: DocumentDelayedStoreOptions) {
     this._ref = ref;
@@ -106,12 +108,49 @@ class DocumentDelayedStore implements DelayedStore {
    * @throws {DeveloperError} `leyyo.delayed.document.not-found`, `leyyo.delayed.document.wrong-kind`.
    */
   async open(): Promise<void> {
-    const collection = this._resolve().collection(this._collectionName);
+    const collection = this._connect();
     if (this._shouldCreate) {
-      await collection.ensureCollection();
-      await collection.ensureIndex({ name: 'ix_delayed_jobs_available', fields: ['availableAt'] });
+      await this.applySchema();
     }
     this._collection = collection;
+  }
+
+  planSchema(): Promise<readonly string[]> {
+    return Promise.resolve([
+      `collection ${this._collectionName}, index ix_delayed_jobs_available (availableAt), index ix_delayed_jobs_refs (refs, a list)`,
+    ]);
+  }
+
+  async applySchema(): Promise<void> {
+    const collection = this._connect();
+    await collection.ensureCollection();
+    await collection.ensureIndex({ name: 'ix_delayed_jobs_available', fields: ['availableAt'] });
+    await collection.ensureIndex({ name: 'ix_delayed_jobs_refs', fields: ['refs'], isList: true });
+  }
+
+  async findByRef(ref: string): Promise<readonly string[]> {
+    const found = await this._ready().find({
+      where: [{ path: 'refs', op: 'includes', values: [ref] }],
+      select: ['id'],
+      isConsistent: true,
+    });
+    return found.map((i) => i.key);
+  }
+
+  /** The record with the references given, or without any. */
+  private _withRefs(
+    record: DelayedJobRecord,
+    refs: readonly string[] | undefined,
+  ): DelayedJobRecord {
+    const copy: Mutable<DelayedJobRecord> = { ...record };
+    delete copy.refs;
+    return refs === undefined || refs.length === 0 ? copy : { ...copy, refs };
+  }
+
+  /** The collection of the jobs in the store of the reference, resolved once. */
+  private _connect(): DocumentCollection {
+    this._resolved ??= this._resolve().collection(this._collectionName);
+    return this._resolved;
   }
 
   async add(record: DelayedJobRecord, policy: ExistsPolicy, now: Date): Promise<AddOutcome> {
@@ -131,7 +170,10 @@ class DocumentDelayedStore implements DelayedStore {
       isRunning(found, now)
         ? { result: 'kept' }
         : {
-            write: { ...waiting(found), runAt: record.runAt, data: record.data },
+            write: this._withRefs(
+              { ...waiting(found), runAt: record.runAt, data: record.data },
+              record.refs,
+            ),
             result: 'replaced',
           },
     );

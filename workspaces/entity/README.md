@@ -71,6 +71,22 @@ A job with checks of its own overrides `findSkipReason` and calls `super.findSki
 first. A record of an entity with neither a repository nor a remote in this service is a developer error
 (`leyyo.delayed.entity.no-source`) when tied, and fails the try when the job runs.
 
+## Cancelling at once (optional)
+
+A job of a removed record waits until its time and is skipped then. `RecordRemovedCanceller`
+cancels it as soon as the record is removed for good instead, which only saves the room the job
+takes; a trashed record keeps its jobs, since a recover before their time lets them run.
+
+```ts
+const canceller = new RecordRemovedCanceller();
+await canceller.start(); // @OnReady; it needs {entity}.record-removed from the hub (mode shared)
+const relay = new OutboxRelay({ handlers: [canceller] }); // or: without a broker
+```
+
+Each job keeps the references of its records (`refsOf`, `recordTies.refOf`:
+`{entity}|{isolation}|{id}`), and its store finds the jobs of a reference (`findByRef`: the table
+`delayed_job_refs` in SQL, an indexed list field in a document store).
+
 ## Why the jobs are not entities
 
 A job could be an entity tied by `cascade` and `mark` relations, so that the trash of a record
@@ -79,4 +95,4 @@ that: a job of a trashed record is skipped at its time, one of a recovered recor
 removed record is skipped. It needs no reverse index, no worker and no store of its own, and it
 also covers what relations cannot: a record that is still live but moved on (a state machine's
 timed move, leyyo/flow-mono flow-18). The cost: a job of a deleted record waits in the store until
-its time, then it is skipped and removed.
+its time, then it is skipped and removed, unless `RecordRemovedCanceller` cancels it at once.

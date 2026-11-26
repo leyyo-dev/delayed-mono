@@ -43,6 +43,15 @@ exit of the shutdown; a job that did not end is claimed again after its claim en
 store and without a job class nothing starts; a job class without a store stops the start
 (`leyyo.delayed.no-store`).
 
+## The schema
+
+The store's table or collection and its index are the schema step `delayed` of `@leyyo/core`:
+`leyyo run core.schema` (a deploy Job or an init container in staging and production) makes them
+with the other packages' steps, `--dry-run` prints the plan. At the start the runner makes them
+itself before it opens the store when `schemaSteps.isOnStart` says so: `DELAYED_SCHEMA_ON_START`,
+else `SCHEMA_ON_START`, else on in `development` and `test` only. A store made with
+`shouldCreateTables` / `shouldCreateCollections` makes them whenever it opens.
+
 ## A job
 
 ```ts
@@ -88,7 +97,7 @@ Every pod runs a runner: every `intervalMs` it claims the due jobs (at most `bat
 claim for `leaseMs` and holds it again every third of it while the job runs. Before `run` it asks
 `findSkipReason`: a reason skips the job for good. A failed try is tried again after a wait that
 doubles from `retryMs` up to 5 minutes; after `maxAttempts` the job is parked and logged as an error.
-A try that fails with the caller's own error (a 4xx but 408 and 429: a wrong message, a
+A try that fails with the caller's own error (a 4xx but 408, 409 and 429: a wrong message, a
 validation error) parks the job at once, since no later try mends it. A job of a class this
 process does not know is parked at once.
 
@@ -96,8 +105,7 @@ Delivery is at least once: a pod that dies holds its jobs until their claims end
 runs them again. A run is never stopped by a cancel; `ctx.signal` is aborted when the pod loses the
 claim or stops.
 
-`delayedJobs.runDue(at?)` runs one round by hand: in tests, and on a platform without a long-running
-process (a scheduled entry point).
+`delayedJobs.runDue(at?)` runs one round by hand, in tests.
 
 ## Handing a job to a queue
 
@@ -115,8 +123,26 @@ export class InvoiceReminderJob extends BaseDelayedJob<{ invoiceId: string }> {
 }
 ```
 
-The delayed job's id as the queue job's `key` keeps one queue job per delayed job when a try runs
-twice (`AddInput.key` of `@leyyo/queue`).
+The delayed job's id as the queue job's `key` keeps a second try from adding a second queue job
+while the first one waits or runs (`AddInput.key` of `@leyyo/queue`); once the queue job finished,
+the key is free again, so the queue job itself is idempotent too.
+
+## Without a long-running process
+
+On a platform that keeps no process running (a function, an edge isolate) the runner keeps no
+timer: set `DelayedSettings.isTimed` to `false`, and let the platform's scheduled trigger (a cron
+of the platform) call `tick`:
+
+```ts
+export const scheduled = async (): Promise<void> => {
+  await delayedJobs.tick({ deadline: new Date(Date.now() + 25_000) }); // within the trigger's time
+};
+```
+
+`tick` runs rounds until one finds less than a batch or the deadline passes, and gives what they
+did. The jobs that come due after it wait for the next trigger, so the trigger's period is the
+precision (often a minute). The scheduled entry point of `@leyyo/core` (common-215), when it comes,
+calls it for the application.
 
 ## Settings
 

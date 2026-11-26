@@ -7,6 +7,12 @@ import { FQN } from './namespace.ts';
  */
 @Settings(FQN)
 export class DelayedSettings {
+  /**
+   * Whether the runner keeps a timer of its own in the process (`true`, the default). `false` on a
+   * platform without a long-running process (a function, an edge isolate): its scheduled trigger
+   * calls `delayedJobs.tick(...)` instead.
+   */
+  @Field('boolean') isTimed = true;
   /** The wait between two rounds that found less than a batch, in milliseconds. */
   @Field('leyyo.core.Integer') intervalMs = 1000;
   /** The jobs one round claims, at least 1. */

@@ -29,7 +29,10 @@ export interface Dialect {
    * works" of the README).
    */
   readonly claimDue?: string;
-  /** The statements that create the table and its index when they are missing. */
+  /**
+   * The statements that create the tables and the index when they are missing: `delayed_jobs`, and
+   * `delayed_job_refs`, the jobs of each record reference (`findByRef`).
+   */
   readonly ddl: readonly string[];
 }
 
@@ -89,6 +92,7 @@ const postgres: Dialect = {
       'data JSONB, run_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL, attempt INTEGER NOT NULL, ' +
       'claimed_by TEXT, claimed_until TIMESTAMPTZ, parked_at TIMESTAMPTZ, last_error JSONB)',
     'CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id) WHERE parked_at IS NULL',
+    'CREATE TABLE IF NOT EXISTS delayed_job_refs (ref TEXT NOT NULL, job_id TEXT NOT NULL, PRIMARY KEY (ref, job_id))',
   ],
 };
 
@@ -116,6 +120,7 @@ const sqlite: Dialect = {
       'data TEXT, run_at TEXT NOT NULL, created_at TEXT NOT NULL, attempt INTEGER NOT NULL, ' +
       'claimed_by TEXT, claimed_until TEXT, parked_at TEXT, last_error TEXT)',
     'CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id) WHERE parked_at IS NULL',
+    'CREATE TABLE IF NOT EXISTS delayed_job_refs (ref TEXT NOT NULL, job_id TEXT NOT NULL, PRIMARY KEY (ref, job_id))',
   ],
 };
 
@@ -136,6 +141,7 @@ const mysql: Dialect = {
       'created_at BIGINT NOT NULL, attempt INT NOT NULL, claimed_by VARCHAR(255), ' +
       'claimed_until BIGINT, parked_at BIGINT, last_error JSON, ' +
       'INDEX ix_delayed_jobs_run_at (parked_at, run_at, id))',
+    'CREATE TABLE IF NOT EXISTS delayed_job_refs (ref VARCHAR(512) NOT NULL, job_id VARCHAR(64) NOT NULL, PRIMARY KEY (ref, job_id))',
   ],
 };
 
@@ -160,6 +166,7 @@ const mssql: Dialect = {
       'claimed_by NVARCHAR(450), claimed_until BIGINT, parked_at BIGINT, last_error NVARCHAR(MAX))',
     "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_delayed_jobs_run_at') " +
       'CREATE INDEX ix_delayed_jobs_run_at ON delayed_jobs (run_at, id) WHERE parked_at IS NULL',
+    "IF OBJECT_ID(N'delayed_job_refs', N'U') IS NULL CREATE TABLE delayed_job_refs (ref NVARCHAR(380) NOT NULL, job_id NVARCHAR(64) NOT NULL, PRIMARY KEY (ref, job_id))",
   ],
 };
 
@@ -183,6 +190,7 @@ const oracle: Dialect = {
       'attempt NUMBER(10) NOT NULL, claimed_by VARCHAR2(450), claimed_until NUMBER(19), ' +
       'parked_at NUMBER(19), last_error JSON)',
     'CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id)',
+    'CREATE TABLE IF NOT EXISTS delayed_job_refs (ref VARCHAR2(512) NOT NULL, job_id VARCHAR2(64) NOT NULL, PRIMARY KEY (ref, job_id))',
   ],
 };
 
@@ -210,6 +218,7 @@ const spanner: Dialect = {
       'attempt INT64 NOT NULL, claimed_by STRING(MAX), claimed_until TIMESTAMP, parked_at TIMESTAMP, ' +
       'last_error STRING(MAX)) PRIMARY KEY (id)',
     'CREATE INDEX IF NOT EXISTS ix_delayed_jobs_run_at ON delayed_jobs (run_at, id)',
+    'CREATE TABLE IF NOT EXISTS delayed_job_refs (ref STRING(MAX) NOT NULL, job_id STRING(MAX) NOT NULL) PRIMARY KEY (ref, job_id)',
   ],
 };
 

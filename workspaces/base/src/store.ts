@@ -17,6 +17,11 @@ export interface DelayedJobRecord {
   readonly job: string;
   /** The key the job was scheduled with, if any. */
   readonly key?: string;
+  /**
+   * The references of the records the job is tied to (`refsOf` of its class), so the jobs of a
+   * removed record are found at once (`findByRef`); none when the job is tied to no record.
+   */
+  readonly refs?: readonly string[];
   /** The data of the job, as JSON gives it back. */
   readonly data: unknown;
   /**
@@ -84,6 +89,17 @@ export interface DelayedStore {
   /** Resolves what the store is plugged into and checks it; called once, before the first use. */
   open(): Promise<void>;
   /**
+   * What the schema step `delayed` would make (`leyyo run core.schema --dry-run`): one line per
+   * table or collection with its index. A store without a schema of its own leaves it out.
+   */
+  planSchema?(): Promise<readonly string[]>;
+  /**
+   * Makes the table or collection and its index when they are missing, leaving what exists; may run
+   * again and on several pods. The step `delayed` of `leyyo run core.schema` calls it, and the start
+   * of the application before `open` when the schema is made at start (`schemaSteps.isOnStart`).
+   */
+  applySchema?(): Promise<void>;
+  /**
    * Adds the job. When a job with its id is there (a key used again), `keep` leaves it and
    * `replace` writes the new `runAt` and `data` into it and clears its tries, its park and its
    * error; a running job is always kept.
@@ -111,6 +127,11 @@ export interface DelayedStore {
   park(id: string, owner: string, parkedAt: Date, failed: FailedTry): Promise<void>;
   /** Removes a job that ran or was skipped; only while `owner` holds its claim. */
   remove(id: string, owner: string): Promise<void>;
+  /**
+   * The ids of the jobs tied to the record of the reference (`refs`). A store without it leaves it
+   * out; the jobs of a removed record are then skipped at their time instead of cancelled at once.
+   */
+  findByRef?(ref: string): Promise<readonly string[]>;
   /** The parked jobs, the latest parked first (then by id), and how many are parked in all. */
   listParked(page: PageRequest): Promise<ParkedPage>;
 }
