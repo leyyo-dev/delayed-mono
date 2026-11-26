@@ -192,7 +192,10 @@ class DelayedJobsImpl implements DelayedJobs {
   private readonly _running = new Set<AbortController>();
   private readonly _hooks = new HookSet<DelayedJobHook>('delayed', '@leyyo/delayed');
   /** The name of this pod in the claims. */
-  private readonly _owner = `${systemInfo.hostname}:${String(process.pid)}`;
+  private readonly _owner =
+    systemInfo.pid === undefined
+      ? systemInfo.instance
+      : `${systemInfo.instance}:${String(systemInfo.pid)}`;
 
   get isConfigured(): boolean {
     return this._store !== undefined;
