@@ -1,11 +1,12 @@
 {
   "name": "@leyyo/delayed-entity",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Leyyo delayed jobs tied to records of @leyyo/entity: a job is skipped when its records are gone, in the trash or moved on",
   "keywords": [
     "leyyo",
     "delayed",
     "entity",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"

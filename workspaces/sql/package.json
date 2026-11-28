@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/delayed-sql",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "The SQL store of Leyyo delayed jobs: jobs wait in a table of a connection of @leyyo/sql",
   "keywords": [
     "leyyo",
     "delayed",
     "sql",
     "database",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"
