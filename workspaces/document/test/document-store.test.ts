@@ -9,7 +9,7 @@ import { dynamodb } from '@leyyo/document-dynamodb/sdk';
 import { DocumentFirestore } from '@leyyo/document-firestore';
 import { DocumentMongodb } from '@leyyo/document-mongodb';
 import { DocumentMemory } from '@leyyo/document/testing';
-import { delayedStoreSuite } from '@leyyo/delayed/testing/suite';
+import { delayedStoreSuite } from '@leyyo/delayed-testing';
 import { documentDelayedStore } from '@leyyo/delayed-document';
 
 let count = 0;

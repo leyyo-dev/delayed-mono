@@ -137,7 +137,7 @@ database are those of `@leyyo/sql` (`SqlUnavailableError`, ...).
 
 ## Testing
 
-The shared suite of `@leyyo/delayed/testing/suite` runs on SQLite in memory always, and on each other
+The shared suite of `@leyyo/delayed-testing` runs on SQLite in memory always, and on each other
 database when its `{PREFIX}_HOST` is set, with the keys of the leyyo catalog: `SQL_POSTGRES_*`
 (`ly-postgres`), `SQL_MYSQL_*` (`ly-mysql`), `SQL_MSSQL_*` (`ly-mssql`), `SQL_ORACLE_*`
 (`ly-oracle`), `NEWSQL_COCKROACHDB_*` (`ly-cockroach`), `NEWSQL_YUGABYTEDB_*` (`ly-yugabyte`),

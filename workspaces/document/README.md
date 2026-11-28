@@ -62,7 +62,7 @@ those of `@leyyo/document`; a job that kept changing under 5 tries is `DocumentC
 
 ## Testing
 
-The shared suite of `@leyyo/delayed/testing/suite` runs on the memory store of `@leyyo/document`
+The shared suite of `@leyyo/delayed-testing` runs on the memory store of `@leyyo/document`
 always, and on each other store when its keys of the leyyo catalog are set:
 `DOCUMENT_MONGODB_URL` (`ly-mongo`), `DOCUMENT_COUCHBASE_URL` (`ly-couchbase`),
 `FIRESTORE_EMULATOR_HOST` (`ly-firestore-emulator`), `DOCUMENT_DYNAMODB_ENDPOINT` (`ly-dynamodb`) and

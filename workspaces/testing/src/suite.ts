@@ -1,6 +1,6 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import type { DelayedJobRecord, DelayedStore } from '../../store.ts';
+import type { DelayedJobRecord, DelayedStore } from '@leyyo/delayed';
 
 const T0 = new Date('2026-11-26T09:00:00.000Z');
 const at = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);

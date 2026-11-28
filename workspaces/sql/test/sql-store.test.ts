@@ -11,7 +11,7 @@ import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
-import { delayedStoreSuite } from '@leyyo/delayed/testing/suite';
+import { delayedStoreSuite } from '@leyyo/delayed-testing';
 import { sqlDelayedStore } from '@leyyo/delayed-sql';
 import { testMatch, testTool } from '@leyyo/core/testing';
 

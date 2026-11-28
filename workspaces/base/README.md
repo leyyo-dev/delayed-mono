@@ -215,7 +215,7 @@ Developer errors: `leyyo.delayed.no-store`, `store-set`, `not-a-job`, `duplicate
 ```ts
 import { delayedJobs } from '@leyyo/delayed';
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
-import { delayedStoreSuite } from '@leyyo/delayed/testing/suite'; // loads Vitest
+import { delayedStoreSuite } from '@leyyo/delayed-testing'; // loads Vitest
 
 delayedJobs.use(memoryDelayedStore());
 await delayedJobs.schedule(InvoiceReminderJob, { delayMs: 3_600_000, data: { invoiceId: 'i1' } });
