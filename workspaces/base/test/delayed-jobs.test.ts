@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
+  backgroundWork,
   BadRequestError,
   ConflictError,
   settings,
   DeveloperError,
   nameOf,
+  scheduledRounds,
   ServiceUnavailableError,
 } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
@@ -13,6 +15,7 @@ import {
   BaseDelayedJob,
   DelayedJob,
   DelayedJobNotFoundError,
+  DelayedHost,
   DelayedJobRunningError,
   DelayedSettings,
   delayedJobs,
@@ -82,6 +85,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  scheduledRounds.$testReset();
+  backgroundWork.$testReset();
   settings.$testReset();
   delayedJobs.$testReset();
   ran.length = 0;
@@ -383,5 +388,61 @@ describe('delayed jobs', () => {
     await delayedJobs.stop();
     assert.deepEqual(ran, []);
     assert.equal((await delayedJobs.tick({ at: later(1000) })).ran, 1);
+  });
+
+  test('[delayed-t75] the round leyyo.delayed of scheduledRounds ticks the untimed runner from the start until the drain', async () => {
+    setSettings({ isTimed: false });
+    const host = new DelayedHost();
+    host.schedule();
+    assert.ok(scheduledRounds.names.includes('leyyo.delayed'));
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'before' } });
+    await scheduledRounds.run();
+    assert.deepEqual(ran, []);
+    await host.start();
+    const report = await scheduledRounds.run();
+    assert.equal(report.isOk, true);
+    assert.deepEqual(ran, ['before']);
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'draining' } });
+    await host.stop();
+    await scheduledRounds.run();
+    assert.deepEqual(ran, ['before']);
+    host.unschedule();
+    assert.ok(!scheduledRounds.names.includes('leyyo.delayed'));
+  });
+
+  test('[delayed-t76] the round of scheduledRounds runs nothing while the runner keeps its own timer', async () => {
+    setSettings({ isTimed: true, intervalMs: 60_000 });
+    const host = new DelayedHost();
+    host.schedule();
+    await host.start();
+    await testTool.until(() => backgroundWork.pending === 0);
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'timed' } });
+    await scheduledRounds.run();
+    assert.deepEqual(ran, []);
+    await host.stop();
+    host.unschedule();
+  });
+
+  test('[delayed-t77] a round of the timer is pending work of backgroundWork until it ends', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    @DelayedJob()
+    class SlowJob extends BaseDelayedJob<{ n: number }> {
+      override run(): Promise<void> {
+        ran.push('slow');
+        return gate;
+      }
+    }
+    await delayedJobs.schedule(SlowJob, { delayMs: 0, data: { n: 1 } });
+    setSettings({ intervalMs: 60_000 });
+    await delayedJobs.start();
+    await testTool.until(() => ran.includes('slow'));
+    assert.equal(backgroundWork.pending, 1);
+    release();
+    await backgroundWork.settle();
+    assert.equal(backgroundWork.pending, 0);
+    await delayedJobs.stop();
   });
 });

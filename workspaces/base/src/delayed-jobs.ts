@@ -1,4 +1,5 @@
 import {
+  backgroundWork,
   BaseError,
   callHandler,
   DeveloperError,
@@ -11,6 +12,7 @@ import {
   settings,
   systemInfo,
   testResets,
+  type StopWork,
   type HookTransport,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
@@ -187,7 +189,8 @@ class DelayedJobsImpl implements DelayedJobs {
   private _store: DelayedStore | undefined;
   private _isOpen = false;
   private _isStarted = false;
-  private _timer: NodeJS.Timeout | undefined;
+  /** Cancels the planned round (`backgroundWork.retryLater`). */
+  private _cancelNext: StopWork | undefined;
   private _round: Promise<unknown> | undefined;
   private readonly _running = new Set<AbortController>();
   private readonly _hooks = new HookSet<DelayedJobHook>('delayed', '@leyyo/delayed');
@@ -384,8 +387,8 @@ class DelayedJobsImpl implements DelayedJobs {
 
   async stop(): Promise<void> {
     this._isStarted = false;
-    clearTimeout(this._timer);
-    this._timer = undefined;
+    this._cancelNext?.();
+    this._cancelNext = undefined;
     for (const controller of this._running) {
       controller.abort();
     }
@@ -393,8 +396,8 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   $testReset(): void {
-    clearTimeout(this._timer);
-    this._timer = undefined;
+    this._cancelNext?.();
+    this._cancelNext = undefined;
     this._store = undefined;
     this._isOpen = false;
     this._isStarted = false;
@@ -404,24 +407,30 @@ class DelayedJobsImpl implements DelayedJobs {
     this._hooks.$testReset();
   }
 
-  /** Waits `ms` and runs a round; the next wait is 0 after a full batch, else the interval. */
+  /**
+   * Waits `ms` and runs a round; the next wait is 0 after a full batch, else the interval. The wait
+   * is a planned try of `backgroundWork` (unref'd on Node.js, due at the next tick on an isolate),
+   * and the round is deferred work, so the stop of the application waits for its last writes.
+   */
   private _next(ms: number): void {
     if (!this._isStarted) {
       return;
     }
-    this._timer = setTimeout(() => {
+    this._cancelNext = backgroundWork.retryLater('leyyo.delayed.DelayedJobs.round', ms, () => {
       const options = settings.get(DelayedSettings);
-      this._round = this.runDue()
-        .then((round) => {
-          const count = Object.values(round).reduce((sum, i) => sum + i, 0);
+      const round = this.runDue()
+        .then((done) => {
+          const count = Object.values(done).reduce((sum, i) => sum + i, 0);
           this._next(count >= Math.max(1, options.batchSize) ? 0 : options.intervalMs);
         })
         .catch((e: unknown) => {
           log.warn('a round of delayed jobs failed; the next one tries again', e);
           this._next(options.intervalMs);
         });
-    }, ms);
-    this._timer.unref();
+      this._round = round;
+      backgroundWork.defer(round);
+      return round;
+    });
   }
 
   /** One try of a claimed job: its checks, its work, and what is written after. */
@@ -449,6 +458,9 @@ class DelayedJobsImpl implements DelayedJobs {
     const controller = new AbortController();
     this._running.add(controller);
     const leaseMs = Math.max(1, settings.get(DelayedSettings).leaseMs);
+    // A plain timer on purpose, not `backgroundWork.every`: it lives only while this job runs, which
+    // the round (and so the stop) waits for; on an isolate a loop of `backgroundWork` runs only at
+    // the next tick, and the claim would end under a job run by a platform cron.
     const renew = setInterval(
       () => {
         void store
