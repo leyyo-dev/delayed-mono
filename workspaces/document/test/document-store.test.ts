@@ -60,7 +60,7 @@ const empty = async (store: DocumentBase, name: string): Promise<void> => {
   }
 };
 
-// MongoDB runs when DOCUMENT_MONGODB_URL is set (my-mongo of the container catalog); every test
+// MongoDB runs when DOCUMENT_MONGODB_URL is set (ly-mongo of the leyyo catalog); every test
 // gets a collection of its own.
 const mongo = testTool.envOf('DOCUMENT_MONGODB');
 const mongoUrl = mongo['url'];
@@ -100,7 +100,7 @@ describe.skipIf(mongoUrl === undefined)('mongodb', () => {
   });
 });
 
-// Couchbase runs when DOCUMENT_COUCHBASE_URL is set (my-couchbase of the container catalog); one
+// Couchbase runs when DOCUMENT_COUCHBASE_URL is set (ly-couchbase of the leyyo catalog); one
 // collection for the file, emptied before each test.
 const couchbase = testTool.envOf('DOCUMENT_COUCHBASE');
 const couchbaseUrl = couchbase['url'];
@@ -164,7 +164,7 @@ describe.skipIf(couchbaseUrl === undefined)('couchbase', () => {
   });
 });
 
-// Firestore runs when FIRESTORE_EMULATOR_HOST is set (my-firestore-emulator); every test gets a
+// Firestore runs when FIRESTORE_EMULATOR_HOST is set (ly-firestore-emulator); every test gets a
 // collection of its own, and the emulator keeps nothing on restart.
 const firestoreHost = testTool.envOf('FIRESTORE')['emulatorHost'];
 describe.skipIf(firestoreHost === undefined)('firestore', () => {
@@ -197,7 +197,7 @@ describe.skipIf(firestoreHost === undefined)('firestore', () => {
   });
 });
 
-// DynamoDB runs when DOCUMENT_DYNAMODB_ENDPOINT is set (my-dynamodb); one table for the file,
+// DynamoDB runs when DOCUMENT_DYNAMODB_ENDPOINT is set (ly-dynamodb); one table for the file,
 // emptied before each test and deleted at the end.
 const dynamoEndpoint = testTool.envOf('DOCUMENT_DYNAMODB')['endpoint'];
 describe.skipIf(dynamoEndpoint === undefined)('dynamodb', () => {
@@ -234,7 +234,7 @@ describe.skipIf(dynamoEndpoint === undefined)('dynamodb', () => {
   });
 });
 
-// Cosmos DB runs when DOCUMENT_COSMOS_ENDPOINT is set (my-cosmos, or an account); one container
+// Cosmos DB runs when DOCUMENT_COSMOS_ENDPOINT is set (ly-cosmos, or an account); one container
 // for the file, emptied before each test and deleted at the end.
 const cosmos = testTool.envOf('DOCUMENT_COSMOS');
 const cosmosEndpoint = cosmos['endpoint'];
