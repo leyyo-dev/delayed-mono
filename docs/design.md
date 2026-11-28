@@ -23,12 +23,13 @@ later event of its record, and every round of the relay would scan the waiting i
 
 ## 2. Packages
 
-| Workspace             | Package                   | Role                                                                                                           |
-| --------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `workspaces/base`     | `@leyyo/delayed`          | scheduling, cancel, the runner, the store contract; a memory store and the shared store suite under `/testing` |
-| `workspaces/sql`      | `@leyyo/delayed-sql`      | the store on a connection of `@leyyo/sql`                                                                      |
-| `workspaces/document` | `@leyyo/delayed-document` | the store on a store of `@leyyo/document`                                                                      |
-| `workspaces/entity`   | `@leyyo/delayed-entity`   | jobs tied to records of `@leyyo/entity` (section 5)                                                            |
+| Workspace             | Package                   | Role                                                                                  |
+| --------------------- | ------------------------- | ------------------------------------------------------------------------------------- |
+| `workspaces/base`     | `@leyyo/delayed`          | scheduling, cancel, the runner, the store contract; a memory store under `/testing`   |
+| `workspaces/testing`  | `@leyyo/delayed-testing`  | `delayedStoreSuite`, the shared store tests on Vitest; a dev dependency of tests only |
+| `workspaces/sql`      | `@leyyo/delayed-sql`      | the store on a connection of `@leyyo/sql`                                             |
+| `workspaces/document` | `@leyyo/delayed-document` | the store on a store of `@leyyo/document`                                             |
+| `workspaces/entity`   | `@leyyo/delayed-entity`   | jobs tied to records of `@leyyo/entity` (section 5)                                   |
 
 The stores follow scheduler-mono: the application attaches its connection and names it,
 `sqlDelayedStore('billing')`, a name, a token or the connection itself (`g:prv.6.3`). No Redis

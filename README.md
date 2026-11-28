@@ -27,6 +27,8 @@ Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a s
 Workspaces (each versions on its own):
 
 - `workspaces/base`: `@leyyo/delayed`, the base package (`x-be-component`).
+- `workspaces/testing`: `@leyyo/delayed-testing`, the shared store tests on Vitest, a dev dependency
+  of tests only (`x-be-component`).
 - `workspaces/sql`: `@leyyo/delayed-sql`, the store on a SQL connection of `@leyyo/sql` (`x-be-component`).
 - `workspaces/document`: `@leyyo/delayed-document`, the store on a store of `@leyyo/document` (`x-be-component`).
 - `workspaces/entity`: `@leyyo/delayed-entity`, jobs tied to records of `@leyyo/entity` (`x-be-component`).
