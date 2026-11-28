@@ -83,9 +83,17 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
 - **Ends.** A job that ran, was skipped or was cancelled is removed. A job of a class this process
   does not know (an older or a newer deploy) is parked at once, never claimed again and again.
 - **Precision** is the interval: a second by default. Where no process keeps running
-  (`DelayedSettings.isTimed: false`), the platform's trigger calls `delayedJobs.tick(...)`, later
-  through the scheduled entry point of core (common-215), and the precision is its period (a
-  minute). Below a second, use a queue.
+  (`DelayedSettings.isTimed: false`), the round `leyyo.delayed` of core's `scheduledRounds`
+  (added by `DelayedHost` at bootstrap, removed at shutdown) calls `delayedJobs.tick({ deadline })`
+  at every tick of the platform's cron, from the start until the drain, and the precision is its
+  period (a minute). With `isTimed: true` the round does nothing, so a pod's timer and a tick never
+  both run rounds. The tick's claims use the time the round runs, not the tick's planned time.
+  Below a second, use a queue.
+- **The stop** (common-1549): the wait between rounds is `backgroundWork.retryLater` and the round
+  is deferred work, so `lifecycle.stop()` waits for its last writes before the shutdown hooks close
+  the store. The claim renew of a running job stays a plain `setInterval`: it lives only while the
+  job runs, which the round awaits, and on an isolate a loop of `backgroundWork.every` would run
+  only at the next tick, so the claim would end under a job run by a platform cron.
 - **Where the work goes.** By default the runner calls `run` in its pod, with a concurrency limit;
   a job may be handed to a queue of leyyo/queue-mono instead when it is due (todo).
 - **Metrics**: `delayed_jobs_lag_seconds` (now minus `runAt` at the start), `delayed_jobs_total`
