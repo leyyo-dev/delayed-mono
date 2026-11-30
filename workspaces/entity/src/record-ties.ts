@@ -1,5 +1,5 @@
 import { DeveloperError, getFqn, logger, type AnyClass } from '@leyyo/core';
-import { pairSources, repositories, type EntityIsolation } from '@leyyo/entity';
+import { lookupSources, repositories, type EntityIsolation } from '@leyyo/entity';
 import type { RecordSkipReason } from './record-skip-reason.ts';
 import type { SkipWhen } from './skip-when.ts';
 
@@ -38,8 +38,8 @@ export interface RecordTies {
   /**
    * A tie to a record: of an entity with a repository in this service
    * (`recordTies.of(Invoice, invoice.id, { field: 'status', values: ['sent'] })`), or of another
-   * service's entity registered as a remote (`pairSources.remote(...)`), given by its class or its
-   * FQN. A remote record is read as its live portion: its field is one of the portion, and it has
+   * service's entity registered as a remote (`lookupSources.remote(...)`), given by its class or its
+   * FQN. A remote record is read as its live ref: its field is one of the ref, and it has
    * no revision to expect.
    * @throws {DeveloperError} `leyyo.delayed.entity.no-source`, `leyyo.delayed.entity.invalid-tie`.
    */
@@ -87,7 +87,7 @@ class RecordTiesImpl implements RecordTies {
   of(entity: AnyClass | string, id: string, options: TieOptions = {}): RecordTie {
     const fqn = this._fqnOf(entity);
     const isLocal = repositories.findByFqn(fqn) !== undefined;
-    if (!isLocal && pairSources.find(fqn) === undefined) {
+    if (!isLocal && lookupSources.find(fqn) === undefined) {
       throw this._noSource(fqn);
     }
     if ((options.field === undefined) !== (options.values === undefined)) {
@@ -98,8 +98,8 @@ class RecordTiesImpl implements RecordTies {
     }
     if (!isLocal && options.revision !== undefined) {
       throw this._invalidTie(fqn, id, 'A record of another service has no revision to expect', {
-        hint: 'Another service gives the live portion of its record, not its revision; a job can expect a field of the portion instead.',
-        fix: "recordTies.of('crm.Customer', id, { field: 'status', values: ['active'] }), with a field of the portion.",
+        hint: 'Another service gives the live ref of its record, not its revision; a job can expect a field of the ref instead.',
+        fix: "recordTies.of('crm.Customer', id, { field: 'status', values: ['active'] }), with a field of the ref.",
       });
     }
     return {
@@ -181,21 +181,21 @@ class RecordTiesImpl implements RecordTies {
   }
 
   /**
-   * A record of another service, read through its pair source: its live portion, or nothing when it
+   * A record of another service, read through its lookup source: its live ref, or nothing when it
    * is gone (removed or in the trash, which a remote does not tell apart).
    */
   private async _checkRemote(tie: RecordTie): Promise<RecordSkipReason | undefined> {
-    const source = pairSources.find(tie.entity);
+    const source = lookupSources.find(tie.entity);
     if (source === undefined) {
       throw this._noSource(tie.entity);
     }
-    const [portion] = await source.portionsOf([tie.id]);
-    if (portion === undefined) {
+    const [ref] = await source.refsOf([tie.id]);
+    if (ref === undefined) {
       return 'record-removed';
     }
     if (
       tie.field !== undefined &&
-      !(tie.values ?? []).some((i) => isSame(i, valueAt(portion, tie.field ?? '')))
+      !(tie.values ?? []).some((i) => isSame(i, valueAt(ref, tie.field ?? '')))
     ) {
       return 'record-moved-on';
     }
@@ -225,8 +225,8 @@ class RecordTiesImpl implements RecordTies {
       `There is no repository and no remote of ${entity} in this service`,
       {
         entity,
-        hint: 'A delayed job is tied to records of the entities this service keeps (their repository) or reads from another service (their remote, pairSources.remote(...)).',
-        fix: "Create the repository of the entity, or register its remote: pairSources.remote('crm.Customer', inject(CustomerRemote)), before scheduling or running the job.",
+        hint: 'A delayed job is tied to records of the entities this service keeps (their repository) or reads from another service (their remote, lookupSources.remote(...)).',
+        fix: "Create the repository of the entity, or register its remote: lookupSources.remote('crm.Customer', inject(CustomerRemote)), before scheduling or running the job.",
       },
     );
   }

@@ -20,7 +20,7 @@ import {
   entityContext,
   entityStores,
   OutboxRelay,
-  pairSources,
+  lookupSources,
   repositories,
   type EntityDocument,
   type Repo,
@@ -99,7 +99,7 @@ afterAll(() => {
   cache.$testReset();
   repositories.$testReset();
   entityContext.$testReset();
-  pairSources.$testReset();
+  lookupSources.$testReset();
 });
 
 describe('jobs tied to records', () => {
@@ -194,12 +194,12 @@ describe('jobs tied to records', () => {
       ['c1', { id: 'c1', status: 'active' }],
       ['c2', { id: 'c2', status: 'active' }],
     ]);
-    pairSources.remote('test.crm.Customer', {
-      pairsOf: ({ ids }) =>
+    lookupSources.remote('test.crm.Customer', {
+      lookupsOf: ({ ids }) =>
         Promise.resolve({
           items: ids.filter((i) => customers.has(i)).map((i) => ({ id: i, name: i })),
         }),
-      portionsOf: ({ ids }) =>
+      refsOf: ({ ids }) =>
         Promise.resolve({
           items: ids.flatMap((i): EntityDocument[] => {
             const found = customers.get(i);

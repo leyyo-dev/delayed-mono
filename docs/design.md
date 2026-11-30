@@ -126,8 +126,8 @@ cache):
   same results (trashed, recovered, removed) with no reverse index, no worker, no store of its own
   and any store of `@leyyo/delayed`, and it also sees a record that is live but moved on, which
   relations cannot. The cost: a job of a deleted record waits until its time, then it is skipped.
-- A record of another service is read through its remote (`pairSources`) as its live portion:
-  removed or in the trash is `record-removed`, a field of the portion can be expected, a revision
+- A record of another service is read through its remote (`lookupSources`) as its live ref:
+  removed or in the trash is `record-removed`, a field of the ref can be expected, a revision
   cannot (2026-11-26).
 
 ## 6. Who uses it

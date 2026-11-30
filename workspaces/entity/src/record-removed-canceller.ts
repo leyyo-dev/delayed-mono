@@ -3,7 +3,7 @@ import { delayedJobs } from '@leyyo/delayed';
 import {
   entityEventCheck,
   entityNames,
-  pairSources,
+  lookupSources,
   type OutboxEvent,
   type OutboxHandler,
 } from '@leyyo/entity';
@@ -18,7 +18,7 @@ const log = logger.named('leyyo.delayed.entity.RecordRemovedCanceller');
  * and are skipped then (`record-removed`); it only saves the room they take in the store.
  *
  * It needs the topic `{entity}.record-removed` of every entity this service keeps or reads
- * (`pairSources`), also of those added after `start`, from the hub of `@leyyo/core` (mode `shared`:
+ * (`lookupSources`), also of those added after `start`, from the hub of `@leyyo/core` (mode `shared`:
  * one pod of the service takes each event); without a broker the outbox relay hands it the events.
  * ```ts
  * const canceller = new RecordRemovedCanceller();
@@ -44,7 +44,7 @@ export class RecordRemovedCanceller implements OutboxHandler {
       return;
     }
     this._isStarted = true;
-    this._stopAdded = pairSources.onAdded(() => {
+    this._stopAdded = lookupSources.onAdded(() => {
       this._follow();
     });
     this._follow();
@@ -89,7 +89,7 @@ export class RecordRemovedCanceller implements OutboxHandler {
 
   /** Needs the remove topic of every entity not needed yet. */
   private _follow(): void {
-    for (const entity of pairSources.entities()) {
+    for (const entity of lookupSources.entities()) {
       const topic = entityNames.eventTopic(entity, 'record-removed');
       if (!this._needs.has(topic)) {
         this._needs.set(
