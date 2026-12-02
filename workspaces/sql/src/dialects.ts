@@ -24,8 +24,8 @@ export interface Dialect {
   /** The end of an ordered select that gives `{1}` rows after skipping `{2}`. */
   readonly page: string;
   /**
-   * The claim in one statement that marks and returns the due jobs (`{1}` now, `{2}` the limit,
-   * `{3}` the owner, `{4}` until); without it the store claims in three steps (section "How it
+   * The claim in one statement that marks and returns the due jobs and raises their tries (`{1}`
+   * now, `{2}` the limit, `{3}` the owner, `{4}` until); without it the store claims in three steps (section "How it
    * works" of the README).
    */
   readonly claimDue?: string;
@@ -85,7 +85,7 @@ const postgres: Dialect = {
   dueIds: `SELECT id FROM delayed_jobs WHERE ${DUE} ORDER BY run_at, id LIMIT {2}`,
   // SKIP LOCKED: pods that claim at the same time take different jobs instead of waiting.
   claimDue:
-    'UPDATE delayed_jobs SET claimed_by = {3}, claimed_until = {4} WHERE id IN (' +
+    'UPDATE delayed_jobs SET claimed_by = {3}, claimed_until = {4}, attempt = attempt + 1 WHERE id IN (' +
     `SELECT id FROM delayed_jobs WHERE ${DUE} ORDER BY run_at, id LIMIT {2} FOR UPDATE SKIP LOCKED) RETURNING *`,
   ddl: [
     'CREATE TABLE IF NOT EXISTS delayed_jobs (id TEXT PRIMARY KEY, job TEXT NOT NULL, job_key TEXT, ' +
@@ -113,7 +113,7 @@ const sqlite: Dialect = {
   dueIds: `SELECT id FROM delayed_jobs WHERE ${DUE} ORDER BY run_at, id LIMIT {2}`,
   // SQLite has one writer at a time, so the statement is atomic as it is.
   claimDue:
-    'UPDATE delayed_jobs SET claimed_by = {3}, claimed_until = {4} WHERE id IN (' +
+    'UPDATE delayed_jobs SET claimed_by = {3}, claimed_until = {4}, attempt = attempt + 1 WHERE id IN (' +
     `SELECT id FROM delayed_jobs WHERE ${DUE} ORDER BY run_at, id LIMIT {2}) RETURNING *`,
   ddl: [
     'CREATE TABLE IF NOT EXISTS delayed_jobs (id TEXT PRIMARY KEY, job TEXT NOT NULL, job_key TEXT, ' +

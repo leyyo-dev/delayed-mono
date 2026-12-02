@@ -69,10 +69,31 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
 ## 4. The runner
 
 - Every pod may run one. Every `intervalMs` (1000) it reads the due jobs (`runAt <= now`, not
-  claimed, not parked) by `runAt`, at most `batchSize`, through an index on `runAt`, and claims each
+  claimed, not parked) by `runAt`, at most `batchSize` a round, through an index on `runAt`, and claims each
   under the store's CAS (`claimedBy`, `claimedUntil`, held for `leaseMs`) like the outbox relay.
+- **A claim takes only free workers** (review 19-01, 2026-12-02). A round used to claim a whole
+  batch (100) and run it 10 at a time, holding again only the claims of jobs that had started: past
+  about 6 seconds a job, the claims of the last waves ran out, another pod took the same jobs, and
+  the first pod still ran them when their turn came, with no error and no log. Now a round claims
+  only as many jobs as it has free workers and claims again as they free up (up to `batchSize`), so
+  every claimed job starts at once and its claim is held from the start.
+- **A fenced claim.** Every claim has a token of its own, `{pod}/{uuid}` in `claimedBy`, so a
+  second claim of the same job (another pod, or another round of the same pod) has another token.
+  Right before `run` the runner holds the claim again (`extend`), which succeeds only for that
+  token and only before the claim ended; a job whose claim was taken is left to its new holder. The
+  renew while it runs, `remove`, `retry` and `park` are conditional on the token too, so a pod that
+  lost the claim writes nothing. The times are still the pods' clocks, not the store's: the token
+  makes the writes safe whatever the clocks say, and a conditional `extend` either keeps the claim
+  for its holder or fails, so two pods start the same job only when their clocks differ by more
+  than `leaseMs`. A store's own clock was left out: document stores have no server time in a
+  conditional write, and `runDue(at)` keeps its clock for tests.
+- **Tries count at the claim** (review 19-24, 2026-12-02). `attempt` goes up in the claim's own
+  write, before the job runs. It used to go up only when a try wrote its end, so a job that ended
+  its process (a crash, an out-of-memory kill) never used up a try and was claimed again without
+  end. Now a claim that finds the tries spent (`attempt > maxAttempts`) parks the job with
+  `DelayedJobLostError` and does not run it. A claim lost before the job ran counts a try too.
 - **At least once.** A pod that dies holds its job until the claim ends; then another pod runs it
-  again. `ctx.jobId` is the idempotency key, `ctx.attempt` the try.
+  again. `ctx.jobId` is the idempotency key, `ctx.attempt` the try (counted at the claim).
 - **Failures.** A failed run is tried again with a backoff; after `maxAttempts` it is parked
   (`parkedAt`, logged as an error) and stays for a developer, like the outbox.
 - **Checked before it runs.** The claim reads the job from the store and a claimed job can no longer

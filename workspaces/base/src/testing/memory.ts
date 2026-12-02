@@ -88,6 +88,7 @@ class MemoryDelayedStore implements DelayedStore {
       .slice(0, Math.max(0, options.limit));
     const claimed = due.map((i) => ({
       ...i,
+      attempt: i.attempt + 1,
       claimedBy: options.owner,
       claimedUntil: options.until.toISOString(),
     }));
@@ -97,9 +98,9 @@ class MemoryDelayedStore implements DelayedStore {
     return Promise.resolve(claimed.map((i) => structuredClone(i)));
   }
 
-  extend(id: string, owner: string, until: Date): Promise<boolean> {
+  extend(id: string, owner: string, until: Date, now: Date): Promise<boolean> {
     const stored = this._jobs.get(id);
-    if (stored?.claimedBy !== owner) {
+    if (stored?.claimedBy !== owner || !this._isRunning(stored, now)) {
       return Promise.resolve(false);
     }
     this._jobs.set(id, { ...stored, claimedUntil: until.toISOString() });

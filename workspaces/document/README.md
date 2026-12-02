@@ -50,6 +50,9 @@ The table (or collection) and its index are the step `delayed` of `leyyo run cor
 - Every change reads the job and writes it guarded by its CAS: a claim, a cancel, a new time, a
   failed try. A write that lost a race reads again (up to 5 times), so of two pods one gets the
   job; the claim of the due jobs leaves a job another pod took in between.
+- A claim raises `attempt` in its own write, so a try counts before the job runs. `claimedBy` is
+  the token of the claim; holding it longer (only before it ended), removing the job and writing a
+  failed try are done only for that token.
 - A new job is an `insert`; a key used again is the store's existing key (`DocumentExistsError`),
   then kept or replaced.
 - Times are ISO 8601 text in UTC and the pods' clocks: keep them in sync (NTP).

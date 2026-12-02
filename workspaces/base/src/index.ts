@@ -3,6 +3,7 @@ import './literals.ts';
 
 export { AddOutcomeItems, type AddOutcome } from './add-outcome.ts';
 export { ChangeOutcomeItems, type ChangeOutcome } from './change-outcome.ts';
+export { DelayedJobLostError } from './delayed-job-lost.error.ts';
 export { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 export { DelayedJobOutcomeItems, type DelayedJobOutcome } from './delayed-job-outcome.ts';
 export { DelayedJobRunningError } from './delayed-job-running.error.ts';

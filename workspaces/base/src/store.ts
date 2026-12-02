@@ -31,9 +31,16 @@ export interface DelayedJobRecord {
   readonly runAt: string;
   /** When it was scheduled, ISO 8601 in UTC. */
   readonly createdAt: string;
-  /** The failed tries so far; 0 before the first. */
+  /**
+   * The tries started so far; 0 before the first. A claim counts its try before the job runs, so a
+   * try that ended its process (a crash, an out-of-memory kill) counts too.
+   */
   readonly attempt: number;
-  /** The pod that runs it now; set with `claimedUntil`. */
+  /**
+   * The token of the claim that runs it now: the pod's name and the round that claimed it, so a
+   * second claim of the same job, by any pod, has another token. Set with `claimedUntil`; only the
+   * holder of the token holds the claim longer or writes how the try ended (a fenced claim).
+   */
   readonly claimedBy?: string;
   /** Until when the claim holds, ISO 8601 in UTC; a claim that passed it holds nothing. */
   readonly claimedUntil?: string;
@@ -49,7 +56,7 @@ export interface ClaimDueOptions {
   readonly now: Date;
   /** At most this many. */
   readonly limit: number;
-  /** The pod that claims them. */
+  /** The token of the claim (`DelayedJobRecord.claimedBy`). */
   readonly owner: string;
   /** Until when the claims hold. */
   readonly until: Date;
@@ -69,7 +76,7 @@ export interface ParkedPage {
 
 /** What a failed try leaves: the next try, or parking. */
 export interface FailedTry {
-  /** The failed tries, this one included. */
+  /** The tries started, this one included. */
   readonly attempt: number;
   readonly lastError: DelayedJobError;
 }
@@ -116,11 +123,15 @@ export interface DelayedStore {
   reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome>;
   /**
    * Claims the due jobs for `owner`: not parked, `runAt` at or before `now`, not running; the
-   * oldest first, at most `limit`. Gives them as claimed.
+   * oldest first, at most `limit`. Raises the `attempt` of each in the same write, so a try counts
+   * before it runs. Gives them as claimed.
    */
   claimDue(options: ClaimDueOptions): Promise<readonly DelayedJobRecord[]>;
-  /** Holds the claim longer; `false` when `owner` does not hold it any more. */
-  extend(id: string, owner: string, until: Date): Promise<boolean>;
+  /**
+   * Holds the claim longer, until `until`: only while `owner` holds it and it has not ended at
+   * `now`; `false` otherwise. The runner calls it right before a job runs, and while it runs.
+   */
+  extend(id: string, owner: string, until: Date, now: Date): Promise<boolean>;
   /** A failed try that is tried again: the new `runAt`, the tries and the error; frees the claim. */
   retry(id: string, owner: string, runAt: Date, failed: FailedTry): Promise<void>;
   /** A failed last try: parks the job with its tries and error; frees the claim. */

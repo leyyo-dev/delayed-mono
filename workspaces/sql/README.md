@@ -112,6 +112,10 @@ The table (or collection) and its index are the step `delayed` of `leyyo run cor
 ## How it works
 
 - A job's id is its primary key.
+- A claim raises `attempt` in the same statement, so a try counts before the job runs.
+- `claimed_by` is the token of the claim (the pod and the claim); holding it longer, removing the
+  job and writing a failed try are conditional on it, and holding it longer also on
+  `claimed_until` being still ahead, so a pod whose claim ended or was taken writes nothing.
 - PostgreSQL, CockroachDB, YugabyteDB and SQLite claim the due jobs in one statement,
   `UPDATE ... WHERE id IN (SELECT ... ORDER BY run_at LIMIT n) RETURNING *`; the PostgreSQL family
   takes `FOR UPDATE SKIP LOCKED`, so pods that claim at the same time take different jobs instead

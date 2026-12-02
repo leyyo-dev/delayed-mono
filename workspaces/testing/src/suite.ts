@@ -89,7 +89,7 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       );
       const [taken] = await store.claimDue({ now: at(61), limit: 1, owner: 'p2', until: at(120) });
       assert.equal(taken?.claimedBy, 'p2');
-      assert.equal(await store.extend('a', 'p1', at(200)), false);
+      assert.equal(await store.extend('a', 'p1', at(200), at(61)), false);
       await store.remove('a', 'p1');
       assert.notEqual(await store.find('a'), undefined);
     });
@@ -98,10 +98,10 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       const store = await create();
       await store.add(recordOf('a', 0), 'keep', T0);
       await store.claimDue({ now: T0, limit: 1, owner: 'p1', until: at(60) });
-      assert.equal(await store.extend('a', 'p1', at(120)), true);
+      assert.equal(await store.extend('a', 'p1', at(120), at(1)), true);
       assert.equal((await store.find('a'))?.claimedUntil, at(120).toISOString());
-      assert.equal(await store.extend('a', 'p2', at(300)), false);
-      assert.equal(await store.extend('missing', 'p1', at(300)), false);
+      assert.equal(await store.extend('a', 'p2', at(300), at(1)), false);
+      assert.equal(await store.extend('missing', 'p1', at(300), at(1)), false);
     });
 
     test('[delayed-t17] a retry frees the claim and moves the time; a park keeps the job out of the due ones', async () => {
@@ -219,6 +219,46 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       assert.deepEqual(await store.findByRef('shop.Order||o1'), []);
       assert.deepEqual(await store.findByRef('shop.Order||o9'), ['c']);
       assert.deepEqual(await store.findByRef('shop.Order||none'), []);
+    });
+    test('[delayed-t79] a claim counts its try before the job runs', async () => {
+      const store = await create();
+      await store.add(recordOf('a', 0), 'keep', T0);
+      const [first] = await store.claimDue({ now: T0, limit: 1, owner: 'p1', until: at(60) });
+      assert.equal(first?.attempt, 1);
+      assert.equal((await store.find('a'))?.attempt, 1);
+      // The pod died: its claim ends with nothing written, and the next claim counts on.
+      const [second] = await store.claimDue({ now: at(61), limit: 1, owner: 'p2', until: at(120) });
+      assert.equal(second?.attempt, 2);
+      await store.retry('a', 'p2', at(130), { attempt: 2, lastError: error });
+      const [third] = await store.claimDue({ now: at(130), limit: 1, owner: 'p3', until: at(190) });
+      assert.equal(third?.attempt, 3);
+    });
+
+    test('[delayed-t80] only the token of the current claim holds it longer or writes its end, and only before it ended', async () => {
+      const store = await create();
+      await store.add(recordOf('a', 0), 'keep', T0);
+      await store.claimDue({ now: T0, limit: 1, owner: 'p1/round-1', until: at(60) });
+      assert.equal(await store.extend('a', 'p1/round-1', at(90), at(30)), true);
+      // Ended at 90: even its own token holds it no longer.
+      assert.equal(await store.extend('a', 'p1/round-1', at(200), at(91)), false);
+      const [taken] = await store.claimDue({
+        now: at(91),
+        limit: 1,
+        owner: 'p1/round-2',
+        until: at(150),
+      });
+      assert.equal(taken?.claimedBy, 'p1/round-2');
+      // The first claim of the same pod is fenced out of every write.
+      assert.equal(await store.extend('a', 'p1/round-1', at(200), at(92)), false);
+      await store.retry('a', 'p1/round-1', at(500), { attempt: 1, lastError: error });
+      await store.park('a', 'p1/round-1', at(92), { attempt: 1, lastError: error });
+      await store.remove('a', 'p1/round-1');
+      const kept = await store.find('a');
+      assert.equal(kept?.claimedBy, 'p1/round-2');
+      assert.equal(kept.claimedUntil, at(150).toISOString());
+      assert.equal(kept.attempt, 2);
+      assert.equal(kept.parkedAt, undefined);
+      assert.equal(kept.lastError, undefined);
     });
   });
 }

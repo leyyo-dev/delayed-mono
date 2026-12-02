@@ -101,13 +101,23 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
 
 ## Running
 
-Every pod runs a runner: every `intervalMs` it claims the due jobs (at most `batchSize`), holds each
-claim for `leaseMs` and holds it again every third of it while the job runs. Before `run` it asks
+Every pod runs a runner: every `intervalMs` it runs a round of at most `batchSize` due jobs. It
+claims only as many as it has free workers (`concurrency`) and claims again as workers free up, so a
+claimed job starts at once and never waits in a queue while its claim runs out. Each claim holds for
+`leaseMs` and carries a token of its own (the pod and the claim); right before a job runs, the
+runner holds its claim again, which only that token can do and only before the claim ended: a job
+whose claim ran out and was taken by another pod (or another round) is left to it, not run. The
+claim is held again every third of `leaseMs` while the job runs, and how a try ended is written
+only under its token, so a pod whose claim was taken writes nothing. Before `run` it asks
 `findSkipReason`: a reason skips the job for good. A failed try is tried again after a wait that
 doubles from `retryMs` up to 5 minutes; after `maxAttempts` the job is parked and logged as an error.
 A try that fails with the caller's own error (a 4xx but 408, 409 and 429: a wrong message, a
 validation error) parks the job at once, since no later try mends it. A job of a class this
 process does not know is parked at once.
+
+A claim counts its try before the job runs (`attempt` goes up in the claim's own write), so a job that
+ends its process (a crash, an out-of-memory kill) uses up its tries too: when a claim finds the
+tries spent, the job is parked with `DelayedJobLostError` instead of running again and again.
 
 Delivery is at least once: a pod that dies holds its jobs until their claims end, then another pod
 runs them again. A run is never stopped by a cancel; `ctx.signal` is aborted when the pod loses the
@@ -182,8 +192,8 @@ export default {
 | ------------- | ------- | ------------------------------------------------------------------------ |
 | `isTimed`     | true    | the runner keeps its own timer; `false`: a platform cron runs it (above) |
 | `intervalMs`  | 1000    | the wait between rounds that found less than a batch                     |
-| `batchSize`   | 100     | the jobs one round claims                                                |
-| `concurrency` | 10      | the jobs one pod runs at the same time                                   |
+| `batchSize`   | 100     | the jobs one round runs at most                                          |
+| `concurrency` | 10      | the jobs one pod runs at the same time; a claim takes no more than free  |
 | `leaseMs`     | 60000   | how long a claim holds                                                   |
 | `maxAttempts` | 10      | the tries before a job is parked; a job's own option wins                |
 | `retryMs`     | 1000    | the first wait before a failed job is tried again                        |
@@ -201,11 +211,12 @@ delayedJobs.hook({ finished: (e) => audit.write(e) }); // every try: ran, skippe
 
 ## Errors
 
-| Class                     | Status | When                                       |
-| ------------------------- | ------ | ------------------------------------------ |
-| `DelayedJobNotFoundError` | 404    | `reschedule` of an id that is not there    |
-| `DelayedJobRunningError`  | 409    | `reschedule` of a job that started         |
-| `InvalidRunAtError`       | 400    | a `runAt` that is not ISO 8601 with a zone |
+| Class                     | Status | When                                                                                               |
+| ------------------------- | ------ | -------------------------------------------------------------------------------------------------- |
+| `DelayedJobNotFoundError` | 404    | `reschedule` of an id that is not there                                                            |
+| `DelayedJobRunningError`  | 409    | `reschedule` of a job that started                                                                 |
+| `InvalidRunAtError`       | 400    | a `runAt` that is not ISO 8601 with a zone                                                         |
+| `DelayedJobLostError`     | 500    | kept as `lastError` of a job parked because its tries ended without a result (the process stopped) |
 
 Developer errors: `leyyo.delayed.no-store`, `store-set`, `not-a-job`, `duplicate-job`,
 `invalid-job`, `invalid-time`, `invalid-key`, `run-not-written`.

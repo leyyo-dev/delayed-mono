@@ -18,6 +18,7 @@ import {
 import { retryTool } from '@leyyo/util-retry';
 import type { AddOutcome } from './add-outcome.ts';
 import type { ChangeOutcome } from './change-outcome.ts';
+import { DelayedJobLostError } from './delayed-job-lost.error.ts';
 import { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 import type { DelayedJobOutcome } from './delayed-job-outcome.ts';
 import { DelayedJobRunningError } from './delayed-job-running.error.ts';
@@ -112,8 +113,10 @@ export interface DelayedJobs {
    */
   listParked(page?: { readonly limit?: number; readonly offset?: number }): Promise<ParkedJobs>;
   /**
-   * Claims the jobs due at `at` (now by default), at most a batch, and runs them: one round, what
-   * the timer of the runner does; a test calls it too. A platform's trigger calls `tick`.
+   * Runs the jobs due at `at` (now by default), at most a batch: one round, what the timer of the
+   * runner does; a test calls it too. A platform's trigger calls `tick`. It claims only as many
+   * jobs as there are free workers (`concurrency`) and claims again as workers free up, so a claimed
+   * job starts at once; each is checked to be still its claim's right before it runs.
    */
   runDue(at?: Date): Promise<DueRound>;
   /**
@@ -146,9 +149,11 @@ interface TryAttempt {
   readonly store: DelayedStore;
   readonly record: DelayedJobRecord;
   readonly known: KnownJob;
+  /** The token of the claim. */
+  readonly owner: string;
   /** The try, 1 for the first one. */
   readonly number: number;
-  /** The time of the round that claimed it. */
+  /** When the try ended, on the clock of the round. */
   readonly at: Date;
 }
 
@@ -194,7 +199,7 @@ class DelayedJobsImpl implements DelayedJobs {
   private _round: Promise<unknown> | undefined;
   private readonly _running = new Set<AbortController>();
   private readonly _hooks = new HookSet<DelayedJobHook>('delayed', '@leyyo/delayed');
-  /** The name of this pod in the claims. */
+  /** The name of this pod; a claim's token is it and the claim's own id. */
   private readonly _owner =
     systemInfo.pid === undefined
       ? systemInfo.instance
@@ -311,21 +316,51 @@ class DelayedJobsImpl implements DelayedJobs {
     const store = await this._open();
     const options = settings.get(DelayedSettings);
     const round = emptyRound();
-    const claimed = await store.claimDue({
-      now: at,
-      limit: Math.max(1, options.batchSize),
-      owner: this._owner,
-      until: new Date(at.getTime() + Math.max(1, options.leaseMs)),
-    });
-    const queue = [...claimed];
-    const worker = async (): Promise<void> => {
-      for (let record = queue.shift(); record !== undefined; record = queue.shift()) {
-        const outcome = await this._try(store, record, at);
-        round[outcome]++;
+    const batch = Math.max(1, options.batchSize);
+    const slots = Math.max(1, options.concurrency);
+    // The round's clock: `at`, moving on with the time the round takes.
+    const started = Date.now();
+    const clock = (): Date => new Date(at.getTime() + (Date.now() - started));
+    const running = new Set<Promise<void>>();
+    let failure: { readonly e: unknown } | undefined;
+    let taken = 0;
+    let isDrained = false;
+    // A claim takes only as many jobs as there are free workers, so every claimed job starts at
+    // once and its claim is held from the start; a job waiting in a queue would lose it.
+    while (failure === undefined && !isDrained && taken < batch) {
+      const free = Math.min(slots - running.size, batch - taken);
+      if (free > 0) {
+        const now = clock();
+        const claim = { now, owner: `${this._owner}/${jobIds.create()}` };
+        const claimed = await store.claimDue({
+          ...claim,
+          limit: free,
+          until: new Date(now.getTime() + Math.max(1, options.leaseMs)),
+        });
+        taken += claimed.length;
+        isDrained = claimed.length < free;
+        for (const record of claimed) {
+          const work: Promise<void> = this._try(store, record, claim.owner, clock)
+            .then((outcome) => {
+              if (outcome !== undefined) {
+                round[outcome]++;
+              }
+            })
+            .catch((e: unknown) => {
+              failure ??= { e };
+            })
+            .finally(() => running.delete(work));
+          running.add(work);
+        }
       }
-    };
-    const workers = Math.min(Math.max(1, options.concurrency), queue.length);
-    await Promise.all(Array.from({ length: workers }, () => worker()));
+      if (running.size > 0 && !isDrained && taken < batch) {
+        await Promise.race(running);
+      }
+    }
+    await Promise.all(running);
+    if (failure !== undefined) {
+      throw failure.e;
+    }
     return round;
   }
 
@@ -433,13 +468,18 @@ class DelayedJobsImpl implements DelayedJobs {
     });
   }
 
-  /** One try of a claimed job: its checks, its work, and what is written after. */
+  /**
+   * One try of a claimed job: its claim checked right before it runs, its checks, its work, and
+   * what is written after; `undefined` when the claim was lost before the job ran.
+   */
   private async _try(
     store: DelayedStore,
     record: DelayedJobRecord,
-    at: Date,
-  ): Promise<DelayedJobOutcome> {
-    const attempt = record.attempt + 1;
+    owner: string,
+    clock: () => Date,
+  ): Promise<DelayedJobOutcome | undefined> {
+    // The claim raised `attempt`: this try counts before it runs.
+    const attempt = record.attempt;
     const known = jobCatalog.findByName(record.job);
     if (known === undefined) {
       // A job of a version of the code that is gone or not deployed yet: parked, never spun.
@@ -451,20 +491,46 @@ class DelayedJobsImpl implements DelayedJobs {
         job: record.job,
         jobId: record.id,
       });
-      await store.park(record.id, this._owner, new Date(), { attempt, lastError: error });
+      await store.park(record.id, owner, clock(), { attempt, lastError: error });
       this._finished(record, attempt, { outcome: 'parked', error });
       return 'parked';
     }
+    const options = settings.get(DelayedSettings);
+    const maxAttempts = Math.max(1, known.options.maxAttempts ?? options.maxAttempts);
+    if (attempt > maxAttempts) {
+      // Every try was claimed and none wrote how it ended: the job ended its process each time.
+      const tries = attempt - 1;
+      const error = this._errorOf(new DelayedJobLostError({ id: record.id, attempt: tries }));
+      log.error('a delayed job whose tries ended without a result was parked', {
+        job: known.id,
+        jobId: record.id,
+        attempt: tries,
+      });
+      await store.park(record.id, owner, clock(), { attempt: tries, lastError: error });
+      this._finished(record, tries, { outcome: 'parked', error });
+      return 'parked';
+    }
+    const leaseMs = Math.max(1, options.leaseMs);
+    const hold = async (): Promise<boolean> => {
+      const now = clock();
+      return store.extend(record.id, owner, new Date(now.getTime() + leaseMs), now);
+    };
+    // Still ours and not ended, right before the work: a claim that ended may be another pod's now.
+    if (!(await hold())) {
+      log.warn('the claim of a delayed job ended before it ran; it is left to its new holder', {
+        job: known.id,
+        jobId: record.id,
+      });
+      return undefined;
+    }
     const controller = new AbortController();
     this._running.add(controller);
-    const leaseMs = Math.max(1, settings.get(DelayedSettings).leaseMs);
     // A plain timer on purpose, not `backgroundWork.every`: it lives only while this job runs, which
     // the round (and so the stop) waits for; on an isolate a loop of `backgroundWork` runs only at
     // the next tick, and the claim would end under a job run by a platform cron.
     const renew = setInterval(
       () => {
-        void store
-          .extend(record.id, this._owner, new Date(Date.now() + leaseMs))
+        void hold()
           .then((isHeld) => {
             if (!isHeld) {
               log.warn('the claim of a running delayed job was lost', { jobId: record.id });
@@ -479,7 +545,7 @@ class DelayedJobsImpl implements DelayedJobs {
     );
     renew.unref();
     try {
-      delayedMetrics.started(known.id, (Date.now() - Date.parse(record.runAt)) / 1000);
+      delayedMetrics.started(known.id, (clock().getTime() - Date.parse(record.runAt)) / 1000);
       const ctx: DelayedJobContext = {
         job: known.id,
         jobId: record.id,
@@ -490,7 +556,7 @@ class DelayedJobsImpl implements DelayedJobs {
         signal: controller.signal,
       };
       const end = await this._invoke(known, ctx);
-      return await this._write({ store, record, known, number: attempt, at }, end);
+      return await this._write({ store, record, known, owner, number: attempt, at: clock() }, end);
     } finally {
       clearInterval(renew);
       this._running.delete(controller);
@@ -531,9 +597,9 @@ class DelayedJobsImpl implements DelayedJobs {
 
   /** Writes how a try ended: removed, tried again later or parked. */
   private async _write(attempt: TryAttempt, end: TryEnd): Promise<DelayedJobOutcome> {
-    const { store, record, known, at } = attempt;
+    const { store, record, known, owner, at } = attempt;
     if (end.outcome !== 'failed' || end.error === undefined) {
-      await store.remove(record.id, this._owner);
+      await store.remove(record.id, owner);
       this._finished(record, attempt.number, end);
       return end.outcome;
     }
@@ -547,7 +613,7 @@ class DelayedJobsImpl implements DelayedJobs {
         attempt: attempt.number,
         error: end.error,
       });
-      await store.park(record.id, this._owner, new Date(), failed);
+      await store.park(record.id, owner, at, failed);
       this._finished(record, attempt.number, { outcome: 'parked', error: end.error });
       return 'parked';
     }
@@ -560,7 +626,7 @@ class DelayedJobsImpl implements DelayedJobs {
       },
       attempt.number,
     );
-    await store.retry(record.id, this._owner, new Date(at.getTime() + waitMs), failed);
+    await store.retry(record.id, owner, new Date(at.getTime() + waitMs), failed);
     this._finished(record, attempt.number, end);
     return 'failed';
   }

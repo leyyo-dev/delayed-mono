@@ -22,6 +22,7 @@
   },
   "leyyo.delayed.error": {
     "DelayedJobNotFoundError": "Delayed job {{id}} was not found",
+    "DelayedJobLostError": "Delayed job {{id}} started {{attempt}} tries that ended without a result",
     "DelayedJobRunningError": "Delayed job {{id}} is running and cannot be changed",
     "InvalidRunAtError": "runAt is not an ISO 8601 time with a zone: {{value}}"
   }

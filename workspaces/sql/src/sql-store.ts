@@ -226,11 +226,12 @@ class SqlDelayedStore implements DelayedStore {
       .sort((a, b) => Date.parse(a.runAt) - Date.parse(b.runAt) || a.id.localeCompare(b.id));
   }
 
-  async extend(id: string, owner: string, until: Date): Promise<boolean> {
+  async extend(id: string, owner: string, until: Date, now: Date): Promise<boolean> {
     const d = this._ready().d;
     const { affected } = await this._run(
-      'UPDATE delayed_jobs SET claimed_until = {1} WHERE id = {2} AND claimed_by = {3}',
-      [d.toTime(until), id, owner],
+      'UPDATE delayed_jobs SET claimed_until = {1} ' +
+        'WHERE id = {2} AND claimed_by = {3} AND claimed_until > {4}',
+      [d.toTime(until), id, owner, d.toTime(now)],
     );
     return affected > 0;
   }
@@ -309,7 +310,7 @@ class SqlDelayedStore implements DelayedStore {
       return [];
     }
     await this._run(
-      'UPDATE delayed_jobs SET claimed_by = {2}, claimed_until = {3} ' +
+      'UPDATE delayed_jobs SET claimed_by = {2}, claimed_until = {3}, attempt = attempt + 1 ' +
         `WHERE parked_at IS NULL AND run_at <= {1} AND ${isIdle(1)} AND id IN (${listOf(4, ids.length)})`,
       [now, owner, until, ...ids],
     );

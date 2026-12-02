@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-document",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "The document store of Leyyo delayed jobs: jobs wait in a collection of a store of @leyyo/document",
   "keywords": [
     "leyyo",

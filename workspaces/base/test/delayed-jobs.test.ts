@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test } from 'vitest';
+import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   backgroundWork,
@@ -22,6 +22,7 @@ import {
   InvalidRunAtError,
   type DelayedJobContext,
   type DelayedJobFinished,
+  type DelayedStore,
 } from '@leyyo/delayed';
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
 
@@ -70,6 +71,22 @@ class OrderReminderJob extends BaseDelayedJob<{ order: string }> {
 class ConflictJob extends BaseDelayedJob<{ n: number }> {
   override run(): Promise<void> {
     return Promise.reject(new ConflictError('The revision moved'));
+  }
+}
+
+@DelayedJob()
+class LeaseSlowJob extends BaseDelayedJob<{ name: string }> {
+  override async run(ctx: DelayedJobContext<{ name: string }>): Promise<void> {
+    ran.push(ctx.data.name);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+}
+
+@DelayedJob({ maxAttempts: 3 })
+class CrashingJob extends BaseDelayedJob<{ n: number }> {
+  override run(): Promise<void> {
+    ran.push('crashing');
+    return Promise.resolve();
   }
 }
 
@@ -444,5 +461,116 @@ describe('delayed jobs', () => {
     await backgroundWork.settle();
     assert.equal(backgroundWork.pending, 0);
     await delayedJobs.stop();
+  });
+  test('[delayed-t81] slow jobs past the lease never run twice beside a second runner', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    try {
+      const store = memoryDelayedStore();
+      delayedJobs.$testReset();
+      delayedJobs.use(store);
+      setSettings({ concurrency: 2, batchSize: 100, leaseMs: 1000 });
+      const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+      for (const name of names) {
+        await delayedJobs.schedule(LeaseSlowJob, { delayMs: 0, data: { name } });
+      }
+      const round = delayedJobs.runDue();
+      // Another pod: claims what is due every half second and runs it at once.
+      const second: string[] = [];
+      for (let index = 0; index < 30; index++) {
+        await vi.advanceTimersByTimeAsync(500);
+        const now = new Date();
+        const claimed = await store.claimDue({
+          now,
+          limit: 10,
+          owner: 'pod-2',
+          until: new Date(now.getTime() + 1000),
+        });
+        for (const record of claimed) {
+          second.push((record.data as { name: string }).name);
+          await store.remove(record.id, 'pod-2');
+        }
+      }
+      await round;
+      const both = [...ran, ...second];
+      assert.equal(new Set(both).size, both.length, `ran twice: ${both.join(', ')}`);
+      assert.deepEqual([...both].sort(), names);
+      assert.equal(ran.length, 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('[delayed-t82] claims only free workers, and a job whose claim was taken before it ran does not run', async () => {
+    const inner = memoryDelayedStore();
+    const limits: number[] = [];
+    let isStolen = false;
+    const store = Object.assign(Object.create(inner) as DelayedStore, {
+      claimDue: async (options: Parameters<DelayedStore['claimDue']>[0]) => {
+        limits.push(options.limit);
+        const claimed = await inner.claimDue(options);
+        if (!isStolen) {
+          // Another pod takes them once their claims ended, before this pod starts them.
+          isStolen = true;
+          const after = new Date(options.until.getTime() + 1);
+          await inner.claimDue({
+            now: after,
+            limit: claimed.length,
+            owner: 'pod-2',
+            until: later(HOUR),
+          });
+        }
+        return claimed;
+      },
+    });
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    setSettings({ concurrency: 2, batchSize: 100 });
+    const first = await delayedJobs.schedule(GreetJob, {
+      runAt: later(-3000).toISOString(),
+      data: { name: 'a' },
+    });
+    await delayedJobs.schedule(GreetJob, {
+      runAt: later(-2000).toISOString(),
+      data: { name: 'b' },
+    });
+    await delayedJobs.schedule(GreetJob, {
+      runAt: later(-1000).toISOString(),
+      data: { name: 'c' },
+    });
+    const round = await delayedJobs.runDue(new Date());
+    assert.equal(limits[0], 2);
+    assert.ok(limits.every((i) => i <= 2));
+    assert.deepEqual(ran, ['c']);
+    assert.equal(round.ran, 1);
+    const taken = await inner.find(first.id);
+    assert.equal(taken?.claimedBy, 'pod-2');
+    assert.equal(taken.attempt, 2);
+  });
+
+  test('[delayed-t83] a job whose tries ended their process is parked after its last try, not run again', async () => {
+    const store = memoryDelayedStore();
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    const scheduled = await delayedJobs.schedule(CrashingJob, { delayMs: 0, data: { n: 1 } });
+    // Three pods claimed it and died while it ran: nothing was written after their tries.
+    for (let index = 1; index <= 3; index++) {
+      await store.claimDue({
+        now: later(index * HOUR),
+        limit: 1,
+        owner: `dead-${String(index)}`,
+        until: later(index * HOUR + 1000),
+      });
+    }
+    const round = await delayedJobs.runDue(later(10 * HOUR));
+    assert.equal(round.parked, 1);
+    assert.deepEqual(ran, []);
+    const parked = await store.find(scheduled.id);
+    assert.notEqual(parked?.parkedAt, undefined);
+    assert.equal(parked?.attempt, 3);
+    assert.equal(parked.lastError?.name, 'DelayedJobLostError');
+    assert.equal((await delayedJobs.runDue(later(20 * HOUR))).parked, 0);
+    assert.deepEqual(ran, []);
   });
 });

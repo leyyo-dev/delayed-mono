@@ -223,6 +223,7 @@ class DocumentDelayedStore implements DelayedStore {
       }
       const taken: DelayedJobRecord = {
         ...record,
+        attempt: record.attempt + 1,
         claimedBy: options.owner,
         claimedUntil: options.until.toISOString(),
       };
@@ -240,9 +241,9 @@ class DocumentDelayedStore implements DelayedStore {
     );
   }
 
-  extend(id: string, owner: string, until: Date): Promise<boolean> {
+  extend(id: string, owner: string, until: Date, now: Date): Promise<boolean> {
     return this._change<boolean>(id, false, (found) =>
-      found.claimedBy === owner
+      found.claimedBy === owner && isRunning(found, now)
         ? { write: { ...found, claimedUntil: until.toISOString() }, result: true }
         : { result: false },
     );
