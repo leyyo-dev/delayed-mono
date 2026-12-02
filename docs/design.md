@@ -248,9 +248,10 @@ driver of their own. Its README has the mapping of every store method.
 - **The tenant** of a job (section 10) rides in `data`; the store keeps it as it is, and keyed ids
   with the tenant are unchanged (delayed-t84 to delayed-t86 on memory, delayed-t93 on records).
 - **Races of the database,** as scheduler-records found them: two pods creating the schema at once
-  on PostgreSQL retry a failed `ensure` (delayed-t89), and an insert that MySQL stops as a deadlock
-  is tried again. They belong to the layer (todo entity-711), as do `claimDue` with a given time and
-  `find` with an offset and a count, for which the store reaches into the entity store's collection.
+  on PostgreSQL (delayed-t89), and an insert that MySQL stops as a deadlock. The record layer
+  retries both itself since todo entity-711 of leyyo/common-mono (2026-12-02), and gives `claimDue`
+  a given time and `find` an offset and a count, so the store reads the entity store's collection
+  nowhere.
 - **Locks (lock-2).** The claim is not moved onto `@leyyo/lock`: a job's claim is part of the job's
   own record, so claiming, counting the try, holding it and writing the end are writes of that one
   record by revision, fenced by the claim's token (the "claims, fixed 19-01" of lock-2). A lock of

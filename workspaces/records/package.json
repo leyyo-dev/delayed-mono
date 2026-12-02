@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-records",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "The store of Leyyo delayed jobs on the system records of @leyyo/entity-records: jobs wait in a collection of any entity store, claimed by one pod at a time",
   "keywords": [
     "leyyo",
@@ -56,13 +56,13 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.141",
+    "@leyyo/core": "^2.0.144",
     "@leyyo/delayed": "^0.1.12",
     "@leyyo/entity": "^2.0.61",
-    "@leyyo/entity-records": "^2.0.5"
+    "@leyyo/entity-records": "^2.0.6"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.141",
+    "@leyyo/core": "^2.0.144",
     "@leyyo/delayed": "*",
     "@leyyo/delayed-testing": "*",
     "@leyyo/document": "^2.0.31",
@@ -71,11 +71,15 @@
     "@leyyo/entity": "^2.0.61",
     "@leyyo/entity-couchbase": "^2.0.24",
     "@leyyo/entity-mongodb": "^2.0.24",
+    "@leyyo/entity-mssql": "^2.0.27",
     "@leyyo/entity-mysql": "^2.0.23",
+    "@leyyo/entity-oracle": "^2.0.27",
     "@leyyo/entity-postgres": "^2.0.23",
-    "@leyyo/entity-records": "^2.0.5",
+    "@leyyo/entity-records": "^2.0.6",
     "@leyyo/sql": "^2.0.33",
+    "@leyyo/sql-mssql": "^2.0.22",
     "@leyyo/sql-mysql": "^2.0.20",
+    "@leyyo/sql-oracle": "^2.0.24",
     "@leyyo/sql-postgres": "^2.0.23"
   }
 }

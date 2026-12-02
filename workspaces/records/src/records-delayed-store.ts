@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { config, ConflictError, DeveloperError, logger } from '@leyyo/core';
+import { config, ConflictError, logger } from '@leyyo/core';
 import {
   DelayedSchemaConfig,
   type AddOutcome,
@@ -12,13 +12,8 @@ import {
   type PageRequest,
   type ParkedPage,
 } from '@leyyo/delayed';
-import type { StoreValue, StoreWhere } from '@leyyo/entity';
-import {
-  RECORD_MAX_LIMIT,
-  RecordCollection,
-  type RecordInsert,
-  type SystemRecord,
-} from '@leyyo/entity-records';
+import type { StoreCondition, StoreValue } from '@leyyo/entity';
+import { RECORD_MAX_LIMIT, RecordCollection, type SystemRecord } from '@leyyo/entity-records';
 
 /** The namespace of the collections: the tables are `{prefix}delayed_jobs` and `_job_refs`. */
 export const DELAYED_RECORDS_NAMESPACE = 'delayed';
@@ -82,8 +77,6 @@ const REF_INDEXES = [
 
 /** How often a change that lost a race (a moved revision) reads the record again. */
 const TRIES = 5;
-/** How often `applySchema` runs `ensure` in all, when another pod made an object meanwhile. */
-const SCHEMA_TRIES = 3;
 /** How many references `findByRef` reads at once. */
 const REF_PAGE = 500;
 
@@ -224,24 +217,10 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
     ]);
   }
 
-  /**
-   * Pods that start together race for the same objects: on PostgreSQL `CREATE TABLE IF NOT EXISTS`
-   * does not hold against a creation still running (the second fails on its catalog). So a failed
-   * `ensure` runs again: the second finds the objects the other pod made; a failure that stays (a
-   * missing permission) is thrown by the last try. A developer error is thrown at once.
-   */
+  /** Runs `ensure` of each collection; the record layer runs it again after a race of pods. */
   async applySchema(): Promise<void> {
     for (const records of [this.jobs, this.refs]) {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await records.ensure();
-          break;
-        } catch (e) {
-          if (e instanceof DeveloperError || attempt >= SCHEMA_TRIES) {
-            throw e;
-          }
-        }
-      }
+      await records.ensure();
     }
   }
 
@@ -256,7 +235,7 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
    */
   async add(record: DelayedJobRecord, policy: ExistsPolicy, now: Date): Promise<AddOutcome> {
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      const inserted = await this._insert(this.jobs, record.id, jobBody(record));
+      const inserted = await this.jobs.insertIfAbsent(record.id, jobBody(record));
       if (inserted.isInserted) {
         await this._writeRefs(record.id, record.refs);
         return 'added';
@@ -343,18 +322,16 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
     if (limit < 1) {
       return [];
     }
-    const claimed = await this.jobs.collection.claimDue({
-      paths: CLAIMS,
-      now: options.now.getTime(),
-      until: options.until.getTime(),
-      token: options.owner,
+    const now = options.now.getTime();
+    const claimed = await this.jobs.claimDue({
       limit,
+      leaseMs: options.until.getTime() - now,
+      token: options.owner,
+      now,
     });
     const counted: DelayedJobRecord[] = [];
     for (const found of claimed) {
-      // The entity store's record carries its revision as `cas`, as the layer's `revision`.
-      const record = { key: found.key, value: found.value, revision: found.cas ?? '' };
-      const job = await this._count(record, options.owner);
+      const job = await this._count(found, options.owner);
       if (job !== undefined) {
         counted.push(job);
       }
@@ -413,14 +390,13 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
    */
   async findByRef(ref: string): Promise<readonly string[]> {
     const ids: string[] = [];
-    const where: StoreWhere[] = [{ path: 'ref', op: 'eq', values: [ref] }];
+    const where: StoreCondition[] = [{ path: 'ref', op: 'eq', values: [ref] }];
     for (let offset = 0; ; offset += REF_PAGE) {
-      const page = await this.refs.collection.find({
+      const page = await this.refs.find({
         where,
         orderBy: [{ path: 'jobId', direction: 'asc' }],
         limit: REF_PAGE,
         offset,
-        isConsistent: true,
       });
       ids.push(...page.map((r) => r.value['jobId'] as string));
       if (page.length < REF_PAGE) {
@@ -430,14 +406,13 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
   }
 
   /**
-   * A page of the parked jobs, the latest parked first (then by id), and their count. The layer's
-   * `find` takes no offset and gives no count, so the page reads the entity store's collection
-   * itself, on the index `parked (state, parkedMs, id)` (the jobs have no TTL, so none is hidden).
+   * A page of the parked jobs, the latest parked first (then by id), and their count, with the
+   * offset and the count of the record layer on the index `parked (state, parkedMs, id)` (the jobs
+   * have no TTL, so none is hidden).
    */
   async listParked(page: PageRequest): Promise<ParkedPage> {
-    const where: StoreWhere[] = [{ path: 'state', op: 'eq', values: ['parked'] }];
-    const collection = this.jobs.collection;
-    const found = await collection.find({
+    const where: StoreCondition[] = [{ path: 'state', op: 'eq', values: ['parked'] }];
+    const found = await this.jobs.find({
       where,
       orderBy: [
         { path: 'parkedMs', direction: 'desc' },
@@ -445,12 +420,8 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
       ],
       limit: page.limit,
       offset: page.offset,
-      isConsistent: true,
     });
-    return {
-      items: found.map((r) => jobOf(r.value)),
-      total: await collection.count(where, { isConsistent: true }),
-    };
+    return { items: found.map((r) => jobOf(r.value)), total: await this.jobs.count(where) };
   }
 
   /**
@@ -499,7 +470,7 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
    */
   private async _writeRefs(jobId: string, refs: readonly string[] | undefined): Promise<void> {
     for (const ref of new Set(refs ?? [])) {
-      await this._insert(this.refs, refKey(jobId, ref), { ref, jobId });
+      await this.refs.insertIfAbsent(refKey(jobId, ref), { ref, jobId });
     }
   }
 
@@ -510,27 +481,6 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
         remove: true,
         result: undefined,
       }));
-    }
-  }
-
-  /**
-   * `insertIfAbsent`, tried again after a conflict of the database between two inserts of one key
-   * (MySQL may stop one of them as a deadlock), up to `TRIES` times.
-   * @throws {ConflictError} When the inserts kept meeting.
-   */
-  private async _insert(
-    records: RecordCollection,
-    key: string,
-    value: StoreValue,
-  ): Promise<RecordInsert> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await records.insertIfAbsent(key, value);
-      } catch (e) {
-        if (!(e instanceof ConflictError) || attempt >= TRIES) {
-          throw e;
-        }
-      }
     }
   }
 
