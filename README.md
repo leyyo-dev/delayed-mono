@@ -22,15 +22,16 @@
 
 # @leyyo/delayed-mono
 
-Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches, and can be tied to records
+Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches (the system records of any entity store), and can be tied to records
 
 Workspaces (each versions on its own):
 
 - `workspaces/base`: `@leyyo/delayed`, the base package (`x-be-component`).
 - `workspaces/testing`: `@leyyo/delayed-testing`, the shared store tests on Vitest, a dev dependency
   of tests only (`x-be-component`).
-- `workspaces/sql`: `@leyyo/delayed-sql`, the store on a SQL connection of `@leyyo/sql` (`x-be-component`).
-- `workspaces/document`: `@leyyo/delayed-document`, the store on a store of `@leyyo/document` (`x-be-component`).
+- `workspaces/records`: `@leyyo/delayed-records`, the store on the system records of
+  `@leyyo/entity-records`, on any entity store (`x-be-component`). It replaced `@leyyo/delayed-sql`
+  and `@leyyo/delayed-document` (2026-12-02); its README says how the jobs of 0.x move.
 - `workspaces/entity`: `@leyyo/delayed-entity`, jobs tied to records of `@leyyo/entity` (`x-be-component`).
 
 ## Commands

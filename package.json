@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-mono",
-  "description": "Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches, and can be tied to records",
+  "description": "Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches (the system records of any entity store), and can be tied to records",
   "private": true,
   "keywords": [
     "leyyo",
@@ -24,8 +24,7 @@
   "workspaces": [
     "workspaces/base",
     "workspaces/testing",
-    "workspaces/sql",
-    "workspaces/document",
+    "workspaces/records",
     "workspaces/entity"
   ],
   "engines": {

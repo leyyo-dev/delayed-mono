@@ -27,7 +27,7 @@ Stability: stable — follows semantic versioning from 1.0.
 # @leyyo/delayed
 
 One-off jobs that run at a time ("in 3 hours", "on 2026-11-26 at 09:00"). A job waits in a store the
-application attaches, survives restarts, is run by one pod at a time (delayed-t81, delayed-t82),
+application attaches, survives restarts, is run by one pod at a time (delayed-t81, delayed-t82, delayed-t87),
 at least once, and is tried again when it fails.
 Short waits (a retry backoff, a debounce) belong to `@leyyo/queue`; jobs on a pattern in code to
 `@leyyo/scheduler`. The design is in `docs/design.md` of the repository.
@@ -36,10 +36,15 @@ Short waits (a retry backoff, a debounce) belong to `@leyyo/queue`; jobs on a pa
 
 ```ts
 import { delayedJobs } from '@leyyo/delayed';
-import { sqlDelayedStore } from '@leyyo/delayed-sql'; // or @leyyo/delayed-document
+import { recordsDelayedStore } from '@leyyo/delayed-records';
 
-delayedJobs.use(sqlDelayedStore('main')); // once, before the application starts
+delayedJobs.use(recordsDelayedStore({ store: 'main' })); // once, before the application starts
 ```
+
+`@leyyo/delayed-records` keeps the jobs in the system records of an entity store
+(`@leyyo/entity-records`), so they run on every database the entity stores run on (PostgreSQL,
+MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB); it replaced
+`@leyyo/delayed-sql` and `@leyyo/delayed-document` in 2.0 (its README says how jobs of 0.x move).
 
 The runner starts when the application is ready and stops when it drains (`DelayedHost`): it
 aborts the running jobs' `ctx.signal` and waits for them at most 5 s, within the default force
@@ -59,7 +64,7 @@ The store's table or collection and its index are the schema step `delayed` of `
 with the other packages' steps, `--dry-run` prints the plan. At the start the runner makes them
 itself before it opens the store when `schemaSteps.isOnStart` says so: `DELAYED_SCHEMA_ON_START`,
 else `SCHEMA_ON_START`, else on in `development` and `test` only. A store made with
-`shouldCreateTables` / `shouldCreateCollections` makes them whenever it opens.
+`shouldCreateCollections` makes them whenever it opens.
 
 ## A job
 
@@ -149,7 +154,13 @@ Delivery is at least once: a pod that dies holds its jobs until their claims end
 runs them again. A run is never stopped by a cancel; `ctx.signal` is aborted when the pod loses the
 claim or stops.
 
-`delayedJobs.runDue(at?)` runs one round by hand, in tests.
+The times of the runner are the store's clock when the store has one (`DelayedStore.now`; the
+records store reads the database's), so pods whose clocks differ agree on what is due and when a
+claim ends: the `now` of a round and of its claims, the end of a claim, a `delayMs` of `schedule`
+and `reschedule`, and the `now` that tells a running job from a waiting one (delayed-t92). A store
+without one (the memory store) uses the process clock.
+
+`delayedJobs.runDue(at?)` runs one round by hand, in tests; `at` replaces the store's clock.
 
 ## Handing a job to a queue
 
@@ -258,7 +269,7 @@ delayedJobs.use(memoryDelayedStore());
 await delayedJobs.schedule(InvoiceReminderJob, { delayMs: 3_600_000, data: { invoiceId: 'i1' } });
 await delayedJobs.runDue(new Date(Date.now() + 3_600_001)); // no waiting for the time
 
-delayedStoreSuite('sql', () => openedStore()); // the tests every store passes
+delayedStoreSuite('records', () => openedStore()); // the tests every store passes
 ```
 
 The memory store keeps one process's jobs and loses them on restart; it is for tests only.

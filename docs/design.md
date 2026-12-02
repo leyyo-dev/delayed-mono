@@ -1,7 +1,9 @@
 # Design
 
-Designed on 2026-11-25. Built: `@leyyo/delayed` (sections 3 and 4) and `@leyyo/delayed-sql` (PostgreSQL,
-CockroachDB, YugabyteDB, SQLite, MySQL, TiDB, SQL Server, Oracle), 2026-11-25, `@leyyo/delayed-document` and `@leyyo/delayed-entity` (section 5, changed while it was built).
+Designed on 2026-11-25. Built: `@leyyo/delayed` (sections 3 and 4) and `@leyyo/delayed-entity`
+(section 5, changed while it was built), 2026-11-25. The stores `@leyyo/delayed-sql` and
+`@leyyo/delayed-document` were replaced on 2026-12-02 by `@leyyo/delayed-records`, on the system
+record layer (section 11).
 
 ## 1. What it is
 
@@ -23,18 +25,16 @@ later event of its record, and every round of the relay would scan the waiting i
 
 ## 2. Packages
 
-| Workspace             | Package                   | Role                                                                                  |
-| --------------------- | ------------------------- | ------------------------------------------------------------------------------------- |
-| `workspaces/base`     | `@leyyo/delayed`          | scheduling, cancel, the runner, the store contract; a memory store under `/testing`   |
-| `workspaces/testing`  | `@leyyo/delayed-testing`  | `delayedStoreSuite`, the shared store tests on Vitest; a dev dependency of tests only |
-| `workspaces/sql`      | `@leyyo/delayed-sql`      | the store on a connection of `@leyyo/sql`                                             |
-| `workspaces/document` | `@leyyo/delayed-document` | the store on a store of `@leyyo/document`                                             |
-| `workspaces/entity`   | `@leyyo/delayed-entity`   | jobs tied to records of `@leyyo/entity` (section 5)                                   |
+| Workspace            | Package                  | Role                                                                                  |
+| -------------------- | ------------------------ | ------------------------------------------------------------------------------------- |
+| `workspaces/base`    | `@leyyo/delayed`         | scheduling, cancel, the runner, the store contract; a memory store under `/testing`   |
+| `workspaces/testing` | `@leyyo/delayed-testing` | `delayedStoreSuite`, the shared store tests on Vitest; a dev dependency of tests only |
+| `workspaces/records` | `@leyyo/delayed-records` | the store on the system records of `@leyyo/entity-records` (section 11)               |
+| `workspaces/entity`  | `@leyyo/delayed-entity`  | jobs tied to records of `@leyyo/entity` (section 5)                                   |
 
-The stores follow scheduler-mono: the application attaches its connection and names it,
-`sqlDelayedStore('billing')`, a name, a token or the connection itself (`g:prv.6.3`). No Redis
-store: a lost job is a job that never runs, and a lost tie is a job that runs although its record is
-gone.
+The store follows scheduler-mono: the application names the entity store the records live in,
+`recordsDelayedStore({ store: 'billing' })`. No Redis store: a lost job is a job that never runs,
+and a lost tie is a job that runs although its record is gone.
 
 ## 3. A job
 
@@ -45,7 +45,7 @@ class InvoiceReminderJob extends BaseDelayedJob<{ invoiceId: string }> {
   override async findSkipReason(ctx: DelayedJobContext<{ invoiceId: string }>) { ... }
 }
 
-delayedJobs.use(sqlDelayedStore('main')); // once, before the start
+delayedJobs.use(recordsDelayedStore({ store: 'main' })); // once, before the start
 const { id } = await delayedJobs.schedule(InvoiceReminderJob, {
   runAt: '2026-11-26T09:00:00Z', // or delayMs; one of them
   data: { invoiceId },
@@ -82,11 +82,11 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   Right before `run` the runner holds the claim again (`extend`), which succeeds only for that
   token and only before the claim ended; a job whose claim was taken is left to its new holder. The
   renew while it runs, `remove`, `retry` and `park` are conditional on the token too, so a pod that
-  lost the claim writes nothing. The times are still the pods' clocks, not the store's: the token
-  makes the writes safe whatever the clocks say, and a conditional `extend` either keeps the claim
-  for its holder or fails, so two pods start the same job only when their clocks differ by more
-  than `leaseMs`. A store's own clock was left out: document stores have no server time in a
-  conditional write, and `runDue(at)` keeps its clock for tests.
+  lost the claim writes nothing. The times are the store's clock where the store has one
+  (`DelayedStore.now`, 2026-12-02: the records store reads the database's through the record
+  layer), else the pods' clocks; the token makes the writes safe whatever the clocks say, and with
+  pods' clocks two pods start the same job only when their clocks differ by more than `leaseMs`.
+  `runDue(at)` keeps its own time for tests.
 - **Tries count at the claim** (review 19-24, 2026-12-02). `attempt` goes up in the claim's own
   write, before the job runs. It used to go up only when a try wrote its end, so a job that ended
   its process (a crash, an out-of-memory kill) never used up a try and was claimed again without
@@ -176,13 +176,13 @@ The table or collection of the store is the schema step `delayed` of `@leyyo/cor
 packages (impala/iam-mono asked for it). A store has `planSchema` and `applySchema`; the runner
 applies it before it opens the store at the start when `schemaSteps.isOnStart` says so
 (`DELAYED_SCHEMA_ON_START`, else `SCHEMA_ON_START`, else in `development` and `test`).
-`shouldCreateTables` / `shouldCreateCollections` stay: they make it whenever the store opens.
+`shouldCreateCollections` stays: it makes them whenever the store opens.
 
 ## 9. Cancelling at once (2026-11-26)
 
 A job keeps the references of its records (`refs`, from `refsOf` of its class; `{entity}|
 {isolation}|{id}` for `EntityDelayedJob`), and a store finds the jobs of a reference
-(`findByRef`: the table `delayed_job_refs` in SQL, an indexed list field in a document store).
+(`findByRef`: the collection `leyyo_delayed_job_refs` of `@leyyo/delayed-records`).
 `RecordRemovedCanceller` of `@leyyo/delayed-entity` hears `{entity}.record-removed` (hub, mode
 `shared`, or the outbox relay) and cancels them with `delayedJobs.cancelByRef`. Optional: the check
 before `run` skips them anyway; it only saves the room they take. A trashed record keeps its jobs.
@@ -220,3 +220,50 @@ the tenant of whatever call ran the round.
   values, and they keep working in a process that does not attach an isolation.
 
 Tests: delayed-t84, delayed-t85, delayed-t86.
+
+## 11. On the system record layer (entity-681, 2026-12-02)
+
+`@leyyo/delayed-records` (2.0.0, experimental) replaced `@leyyo/delayed-sql` (eight SQL dialects
+of its own) and `@leyyo/delayed-document` (a CAS loop on `@leyyo/document`), as
+`@leyyo/scheduler-records` and `@leyyo/webhook-records` did: the jobs run on every entity store
+(PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB) with no
+driver of their own. Its README has the mapping of every store method.
+
+- **Names.** The namespace `delayed`: `leyyo_delayed_jobs` and `leyyo_delayed_job_refs` (the prefix
+  `LEYYO_TABLE_PREFIX`). The old tables were unprefixed (`delayed_jobs`, `delayed_job_refs`).
+- **A job's fields.** The record is the `DelayedJobRecord` with `state`, `dueAt` (only while it
+  waits, so a parked job is never claimed and the claim needs no other condition), `parkedMs` and
+  `claimUntil` in milliseconds. The references stay a collection of their own, as the SQL store's
+  table was: the record layer indexes no list field on every database.
+- **The claim** is `claimDue` of the record layer (`FOR UPDATE SKIP LOCKED`, `READPAST`, else a
+  loop by revision) at the runner's time with the runner's token. The layer writes only the token
+  and the end, so the try is counted by a write at the revision the claim returned, before any job
+  of the round runs; a pod that dies between the two writes leaves the try uncounted but never ran
+  the job. Two pods that claim at once never get the same job (delayed-t87).
+- **Every other change** is a write or a remove at the revision read (`extend`, `retry`, `park`,
+  `remove` only for the claim's token), read again after a lost race.
+- **The store's clock.** `DelayedStore.now?()` is new in the contract: `delayedJobs` takes the time
+  of its rounds, its claims, `delayMs` and the running check from it (delayed-t92); a store without
+  it (the memory store, a store written outside) keeps the process clock.
+- **The tenant** of a job (section 10) rides in `data`; the store keeps it as it is, and keyed ids
+  with the tenant are unchanged (delayed-t84 to delayed-t86 on memory, delayed-t93 on records).
+- **Races of the database,** as scheduler-records found them: two pods creating the schema at once
+  on PostgreSQL retry a failed `ensure` (delayed-t89), and an insert that MySQL stops as a deadlock
+  is tried again. They belong to the layer (todo entity-711), as do `claimDue` with a given time and
+  `find` with an offset and a count, for which the store reaches into the entity store's collection.
+- **Locks (lock-2).** The claim is not moved onto `@leyyo/lock`: a job's claim is part of the job's
+  own record, so claiming, counting the try, holding it and writing the end are writes of that one
+  record by revision, fenced by the claim's token (the "claims, fixed 19-01" of lock-2). A lock of
+  `@leyyo/lock` is a second record per job: a claim would need two writes that can part (a lock
+  without its job, a job claimed without a lock) and a lock per due job, and its fence would guard
+  nothing the token does not already. `claimDue` of the record layer is the shared code lock-2
+  asked for; the clock rule is the store's clock (`now()`), as in `@leyyo/lock`.
+- **Moving from 0.x.** The jobs of the old tables are not carried over by themselves, and no table
+  is ever dropped by the package: a service with waiting jobs copies them once with `add(record,
+'keep', now)` (ids kept, so a second run adds nothing), then drops the old tables by hand; the
+  README of `@leyyo/delayed-records` has the steps and a script. Without the copy the old jobs never
+  run.
+
+Tests: the shared suite (delayed-t11 to delayed-t20, delayed-t59, delayed-t67, delayed-t79,
+delayed-t80, delayed-t87) and delayed-t89 on the memory entity store, PostgreSQL, MySQL, MongoDB
+and Couchbase; delayed-t88, delayed-t90 to delayed-t93 on memory.

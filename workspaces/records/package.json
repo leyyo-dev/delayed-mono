@@ -1,13 +1,13 @@
 {
-  "name": "@leyyo/delayed-sql",
-  "version": "0.1.10",
-  "description": "The SQL store of Leyyo delayed jobs: jobs wait in a table of a connection of @leyyo/sql",
+  "name": "@leyyo/delayed-records",
+  "version": "2.0.0",
+  "description": "The store of Leyyo delayed jobs on the system records of @leyyo/entity-records: jobs wait in a collection of any entity store, claimed by one pod at a time",
   "keywords": [
     "leyyo",
     "delayed",
-    "sql",
-    "database",
-    "stable",
+    "records",
+    "store",
+    "experimental",
     "typescript",
     "x-be-component",
     "x-mr-child"
@@ -19,7 +19,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/leyyo-dev/delayed-mono.git",
-    "directory": "workspaces/sql"
+    "directory": "workspaces/records"
   },
   "license": "ISC",
   "author": {
@@ -57,27 +57,25 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.141",
-    "@leyyo/delayed": "^0.1.3",
-    "@leyyo/sql": "^2.0.21"
-  },
-  "peerDependenciesMeta": {
-    "vitest": {
-      "optional": true
-    }
+    "@leyyo/delayed": "^0.1.12",
+    "@leyyo/entity": "^2.0.61",
+    "@leyyo/entity-records": "^2.0.0"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.141",
     "@leyyo/delayed": "*",
     "@leyyo/delayed-testing": "*",
-    "@leyyo/newsql-cockroachdb": "^2.0.8",
-    "@leyyo/newsql-spanner": "^2.0.15",
-    "@leyyo/newsql-tidb": "^2.0.9",
-    "@leyyo/newsql-yugabytedb": "^2.0.8",
-    "@leyyo/sql": "^2.0.21",
-    "@leyyo/sql-mssql": "^2.0.13",
-    "@leyyo/sql-mysql": "^2.0.13",
-    "@leyyo/sql-oracle": "^2.0.13",
-    "@leyyo/sql-postgres": "^2.0.13",
-    "@leyyo/sql-sqlite": "^2.0.13"
+    "@leyyo/document": "^2.0.31",
+    "@leyyo/document-couchbase": "^2.0.15",
+    "@leyyo/document-mongodb": "^2.0.17",
+    "@leyyo/entity": "^2.0.61",
+    "@leyyo/entity-couchbase": "^2.0.24",
+    "@leyyo/entity-mongodb": "^2.0.24",
+    "@leyyo/entity-mysql": "^2.0.23",
+    "@leyyo/entity-postgres": "^2.0.23",
+    "@leyyo/entity-records": "^2.0.0",
+    "@leyyo/sql": "^2.0.33",
+    "@leyyo/sql-mysql": "^2.0.20",
+    "@leyyo/sql-postgres": "^2.0.23"
   }
 }

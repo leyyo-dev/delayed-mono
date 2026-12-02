@@ -88,8 +88,8 @@ export interface FailedTry {
 }
 
 /**
- * Where delayed jobs wait. The application attaches one (`@leyyo/delayed-sql`,
- * `@leyyo/delayed-document`); a memory store for tests is in `@leyyo/delayed/testing`. Every
+ * Where delayed jobs wait. The application attaches one (`@leyyo/delayed-records`, on any entity
+ * store); a memory store for tests is in `@leyyo/delayed/testing`. Every
  * method that changes a job is atomic for it, also across pods: of two pods that claim a job at the
  * same time, one gets it.
  *
@@ -101,6 +101,12 @@ export interface DelayedStore {
   readonly name: string;
   /** Resolves what the store is plugged into and checks it; called once, before the first use. */
   open(): Promise<void>;
+  /**
+   * The store's clock. `delayedJobs` takes its times from it (the `now` of a round and of its
+   * claims, the end of a claim, the `now` that tells a running job), so pods whose clocks differ
+   * agree on due times and claims; without it they use the process clock.
+   */
+  now?(): Promise<Date>;
   /**
    * What the schema step `delayed` would make (`leyyo run core.schema --dry-run`): one line per
    * table or collection with its index. A store without a schema of its own leaves it out.

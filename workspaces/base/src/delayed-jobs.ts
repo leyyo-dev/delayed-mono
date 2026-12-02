@@ -122,7 +122,8 @@ export interface DelayedJobs {
    */
   listParked(page?: { readonly limit?: number; readonly offset?: number }): Promise<ParkedJobs>;
   /**
-   * Runs the jobs due at `at` (now by default), at most a batch: one round, what the timer of the
+   * Runs the jobs due at `at` (by default the store's clock, `DelayedStore.now`, else the process
+   * clock), at most a batch: one round, what the timer of the
    * runner does; a test calls it too. A platform's trigger calls `tick`. It claims only as many
    * jobs as there are free workers (`concurrency`) and claims again as workers free up, so a claimed
    * job starts at once; each is checked to be still its claim's right before it runs.
@@ -244,7 +245,6 @@ class DelayedJobsImpl implements DelayedJobs {
 
   async schedule<D>(job: DelayedJobClass<D>, input: ScheduleInput<D>): Promise<ScheduledJob> {
     const known = jobCatalog.know(job);
-    const runAt = inputTool.timeOf(input);
     if (input.key?.trim() === '') {
       throw new DeveloperError('leyyo.delayed.invalid-key', 'A key of a delayed job is not empty', {
         job: known.id,
@@ -253,7 +253,9 @@ class DelayedJobsImpl implements DelayedJobs {
       });
     }
     const store = await this._open();
-    const now = new Date();
+    const now = await this._now(store);
+    // A wait (`delayMs`) counts from the store's clock, like the rounds that run the job.
+    const runAt = inputTool.timeOf(input, now);
     const data = inputTool.jsonOf(input.data);
     const refs = (known.cls.prototype as BaseDelayedJob).refsOf(data);
     // The tenant of the call goes with the job (finding of review 2, common-1594).
@@ -279,9 +281,11 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   async reschedule(id: string, when: DelayedTime): Promise<void> {
-    const runAt = inputTool.timeOf(when);
+    // Checked before the store opens; counted from the store's clock below.
+    inputTool.timeOf(when);
     const store = await this._open();
-    const outcome = await store.reschedule(id, runAt, new Date());
+    const now = await this._now(store);
+    const outcome = await store.reschedule(id, inputTool.timeOf(when, now), now);
     if (outcome === 'missing') {
       throw new DelayedJobNotFoundError({ id });
     }
@@ -293,7 +297,7 @@ class DelayedJobsImpl implements DelayedJobs {
   async cancel(id: string): Promise<ChangeOutcome> {
     const store = await this._open();
     const found = await store.find(id);
-    const outcome = await store.cancel(id, new Date());
+    const outcome = await store.cancel(id, await this._now(store));
     if (outcome === 'done' && found !== undefined) {
       this._finished(found, found.attempt + 1, { outcome: 'cancelled' });
     }
@@ -333,8 +337,9 @@ class DelayedJobsImpl implements DelayedJobs {
     };
   }
 
-  async runDue(at: Date = new Date()): Promise<DueRound> {
+  async runDue(time?: Date): Promise<DueRound> {
     const store = await this._open();
+    const at = time ?? (await this._now(store));
     const options = settings.get(DelayedSettings);
     const round = emptyRound();
     const batch = Math.max(1, options.batchSize);
@@ -389,7 +394,7 @@ class DelayedJobsImpl implements DelayedJobs {
     const total = emptyRound();
     const batchSize = Math.max(1, settings.get(DelayedSettings).batchSize);
     for (;;) {
-      const round = await this.runDue(options.at ?? new Date());
+      const round = await this.runDue(options.at);
       let count = 0;
       for (const outcome of Object.keys(round) as DelayedJobOutcome[]) {
         total[outcome] += round[outcome];
@@ -708,6 +713,11 @@ class DelayedJobsImpl implements DelayedJobs {
     return { ...record, data, ...(isolation === undefined ? {} : { isolation }) };
   }
 
+  /** The store's clock when it has one, else the process clock. */
+  private async _now(store: DelayedStore): Promise<Date> {
+    return store.now === undefined ? new Date() : store.now();
+  }
+
   /** The store, opened once. */
   private async _open(): Promise<DelayedStore> {
     const store = this._store;
@@ -732,7 +742,7 @@ class DelayedJobsImpl implements DelayedJobs {
   private _noStore(): DeveloperError {
     return new DeveloperError('leyyo.delayed.no-store', 'Delayed jobs have no store', {
       hint: 'Delayed jobs wait in a store the application attaches, so they survive restarts and run once across pods.',
-      fix: "import { sqlDelayedStore } from '@leyyo/delayed-sql';\ndelayedJobs.use(sqlDelayedStore('main'));\nIn a test: delayedJobs.use(memoryDelayedStore()) of @leyyo/delayed/testing.",
+      fix: "import { recordsDelayedStore } from '@leyyo/delayed-records';\ndelayedJobs.use(recordsDelayedStore({ store: 'main' }));\nIn a test: delayedJobs.use(memoryDelayedStore()) of @leyyo/delayed/testing.",
     });
   }
 }

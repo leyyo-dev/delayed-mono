@@ -260,5 +260,26 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       assert.equal(kept.parkedAt, undefined);
       assert.equal(kept.lastError, undefined);
     });
+
+    test('[delayed-t87] two pods that claim at once never get the same job, and each job goes to one of them', async () => {
+      const store = await create();
+      const ids = Array.from({ length: 12 }, (_, index) => `job-${String(index).padStart(2, '0')}`);
+      for (const id of ids) {
+        await store.add(recordOf(id, 0), 'keep', T0);
+      }
+      const claimOf = (owner: string) =>
+        store.claimDue({ now: at(1), limit: 8, owner, until: at(60) });
+      const [a, b] = await Promise.all([claimOf('pod-a/1'), claimOf('pod-b/1')]);
+      const taken = [...a, ...b].map((i) => i.id);
+      assert.equal(new Set(taken).size, taken.length);
+      assert.ok(a.every((i) => i.claimedBy === 'pod-a/1' && i.attempt === 1));
+      assert.ok(b.every((i) => i.claimedBy === 'pod-b/1' && i.attempt === 1));
+      // What one pod left is taken by the next claim; nothing is claimed twice.
+      const rest = await store.claimDue({ now: at(2), limit: 20, owner: 'pod-c/1', until: at(60) });
+      assert.deepEqual([...taken, ...rest.map((i) => i.id)].sort(), ids);
+      for (const id of taken) {
+        assert.equal((await store.find(id))?.attempt, 1);
+      }
+    });
   });
 }

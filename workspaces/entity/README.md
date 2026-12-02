@@ -1,3 +1,29 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+       ░██          ░██                                    ░██
+       ░██          ░██                                    ░██
+ ░████████ ░███████ ░██ ░██████ ░██    ░██ ░███████  ░████████
+░██    ░██░██    ░██░██      ░██░██    ░██░██    ░██░██    ░██
+░██    ░██░█████████░██ ░███████░██    ░██░█████████░██    ░██
+░██   ░███░██       ░██░██   ░██░██   ░███░██       ░██   ░███
+ ░█████░██ ░███████ ░██ ░█████░██░█████░██ ░███████  ░█████░██
+                                       ░██
+                                 ░███████
+
+                      ░██   ░██   ░██
+                      ░██         ░██
+ ░███████ ░████████░████████░██░████████░██    ░██
+░██    ░██░██    ░██  ░██   ░██   ░██   ░██    ░██
+░█████████░██    ░██  ░██   ░██   ░██   ░██    ░██
+░██       ░██    ░██  ░██   ░██   ░██   ░██   ░███
+ ░███████ ░██    ░██   ░████░██    ░████ ░█████░██
+                                               ░██
+                                         ░███████
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
 🟩 leyyo
 🟩 delayed
 🟩 entity
@@ -14,8 +40,8 @@ Stability: stable — follows semantic versioning from 1.0.
 
 Delayed jobs of `@leyyo/delayed` tied to records of `@leyyo/entity`. Right before a job runs, its
 records are read from their store (past the cache), and the job is skipped for good when they are
-gone, in the trash, written since or moved on. It works with every store of `@leyyo/delayed` (SQL,
-document); the jobs are not entities themselves.
+gone, in the trash, written since or moved on. It works with every store of `@leyyo/delayed`; the jobs are
+not entities themselves.
 
 ## A job tied to records
 
@@ -87,8 +113,8 @@ const relay = new OutboxRelay({ handlers: [canceller] }); // or: without a broke
 ```
 
 Each job keeps the references of its records (`refsOf`, `recordTies.refOf`:
-`{entity}|{isolation}|{id}`), and its store finds the jobs of a reference (`findByRef`: the table
-`delayed_job_refs` in SQL, an indexed list field in a document store).
+`{entity}|{isolation}|{id}`), and its store finds the jobs of a reference (`findByRef`: the collection
+`leyyo_delayed_job_refs` of `@leyyo/delayed-records`).
 
 ## The tenant of a job
 

@@ -48,7 +48,7 @@ npm install --save-dev vitest @leyyo/delayed-testing
 ```ts
 import { delayedStoreSuite } from '@leyyo/delayed-testing';
 
-delayedStoreSuite('sql', () => openedStore());
+delayedStoreSuite('records', () => openedStore());
 ```
 
 It is a test package: a dev dependency of tests only, never a dependency of production code, so

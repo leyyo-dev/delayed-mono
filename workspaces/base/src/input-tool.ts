@@ -23,17 +23,17 @@ export type DelayedTime =
 /** Reads what `schedule` and `reschedule` are given. */
 export interface InputTool {
   /**
-   * The time of `runAt` or `delayMs`.
+   * The time of `runAt`, or of `delayMs` after `now` (the process clock when left out).
    * @throws {InvalidRunAtError} for a time that is not ISO 8601 with a zone.
    * @throws {DeveloperError} `leyyo.delayed.invalid-time`.
    */
-  timeOf(when: DelayedTime): Date;
+  timeOf(when: DelayedTime, now?: Date): Date;
   /** The data as JSON gives it back, so a store and `run` see the same. */
   jsonOf(data: unknown): unknown;
 }
 
 class InputToolImpl implements InputTool {
-  timeOf(when: DelayedTime): Date {
+  timeOf(when: DelayedTime, now: Date = new Date()): Date {
     // Read loosely: a caller without types may give both or none.
     const { runAt, delayMs } = when as { readonly runAt?: string; readonly delayMs?: number };
     if ((runAt === undefined) === (delayMs === undefined)) {
@@ -54,7 +54,7 @@ class InputToolImpl implements InputTool {
           },
         );
       }
-      return new Date(Date.now() + delayMs);
+      return new Date(now.getTime() + delayMs);
     }
     const value = String(runAt);
     const time = Date.parse(value);
