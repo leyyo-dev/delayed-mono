@@ -193,11 +193,12 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
    * @throws {DeveloperError} `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
    */
   async open(): Promise<void> {
-    await this.jobs.start();
-    await this.refs.start();
+    // The schema first: the start checks that the collections and their indexes exist.
     if (this._shouldCreateCollections) {
       await this.applySchema();
     }
+    await this.jobs.start();
+    await this.refs.start();
   }
 
   planSchema(): Promise<readonly string[]> {

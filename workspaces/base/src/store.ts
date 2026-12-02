@@ -135,8 +135,9 @@ export interface DelayedStore {
   reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome>;
   /**
    * Claims the due jobs for `owner`: not parked, `runAt` at or before `now`, not running; the
-   * oldest first, at most `limit`. Raises the `attempt` of each in the same write, so a try counts
-   * before it runs. Gives them as claimed.
+   * oldest first, at most `limit`. Raises the `attempt` of each before it is given (in the claim's
+   * write, or in a write fenced by the claim right after it, as the records store does), so a try
+   * counts before it runs. Gives them as claimed.
    */
   claimDue(options: ClaimDueOptions): Promise<readonly DelayedJobRecord[]>;
   /**
