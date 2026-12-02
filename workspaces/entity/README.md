@@ -90,6 +90,15 @@ Each job keeps the references of its records (`refsOf`, `recordTies.refOf`:
 `{entity}|{isolation}|{id}`), and its store finds the jobs of a reference (`findByRef`: the table
 `delayed_job_refs` in SQL, an indexed list field in a document store).
 
+## The tenant of a job
+
+`entityJobIsolation` is the isolation of `@leyyo/delayed` from `entityContext`:
+`delayedJobs.useIsolation(entityJobIsolation)` at startup. A job keeps the isolation values the
+scheduling call has for the isolation names of the repositories of the process, and runs in them
+(`entityContext.runIn`): a job of tenant A writes A's records, also when a call of tenant B or no
+call runs the round (delayed-t86). A tie's record is still read in its own isolation (`isolation` of
+`recordTies.of`).
+
 ## Why the jobs are not entities
 
 A job could be an entity tied by `cascade` and `mark` relations, so that the trash of a record

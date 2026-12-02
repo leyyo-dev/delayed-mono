@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
@@ -10,7 +11,7 @@ import {
   scheduledRounds,
   ServiceUnavailableError,
 } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseDelayedJob,
   DelayedJob,
@@ -20,6 +21,7 @@ import {
   DelayedSettings,
   delayedJobs,
   InvalidRunAtError,
+  type DelayedIsolation,
   type DelayedJobContext,
   type DelayedJobFinished,
   type DelayedStore,
@@ -572,5 +574,80 @@ describe('delayed jobs', () => {
     assert.equal(parked.lastError?.name, 'DelayedJobLostError');
     assert.equal((await delayedJobs.runDue(later(20 * HOUR))).parked, 0);
     assert.deepEqual(ran, []);
+  });
+});
+
+describe('the tenant of a job', () => {
+  /** The tenant of the active call, as an application's context reader keeps it. */
+  const tenantOf = new AsyncLocalStorage<Readonly<Record<string, string>>>();
+  const isolation: DelayedIsolation = {
+    capture: () => tenantOf.getStore(),
+    runIn: (values, work) => tenantOf.run(values, work),
+  };
+  /** The tenant each greeting ran as. */
+  const ranAs: (string | undefined)[] = [];
+
+  @DelayedJob()
+  class TenantGreetJob extends BaseDelayedJob<{ name: string }> {
+    override run(): Promise<void> {
+      ranAs.push(tenantOf.getStore()?.['tenant']);
+      return Promise.resolve();
+    }
+  }
+
+  afterEach(() => {
+    ranAs.length = 0;
+  });
+
+  test('[delayed-t84] a job keeps the tenant of the call that scheduled it and runs in it, wherever the round runs', async () => {
+    delayedJobs.useIsolation(isolation);
+    const scheduled = await tenantOf.run({ tenant: 'shop-a' }, () =>
+      delayedJobs.schedule(TenantGreetJob, { delayMs: HOUR, data: { name: 'ada' } }),
+    );
+    // The job is given out with its plain data and its tenant; never the caller's identity.
+    testMatch.like(await delayedJobs.find(scheduled.id), {
+      data: { name: 'ada' },
+      isolation: { tenant: 'shop-a' },
+    });
+    // The abuse case: the round runs in a call of another tenant (a job of shop B), or in none.
+    await tenantOf.run({ tenant: 'shop-b' }, () => delayedJobs.runDue(later(2 * HOUR)));
+    testMatch.same(ranAs, ['shop-a']);
+    // A job scheduled without a tenant keeps none and runs as the round does.
+    const plain = await delayedJobs.schedule(TenantGreetJob, {
+      delayMs: HOUR,
+      data: { name: 'bo' },
+    });
+    assert.equal('isolation' in ((await delayedJobs.find(plain.id)) ?? {}), false);
+    await delayedJobs.runDue(later(2 * HOUR));
+    testMatch.same(ranAs, ['shop-a', undefined]);
+  });
+
+  test('[delayed-t85] a key is one per tenant, and a tenant job in a process without the isolation is parked, never run as no tenant', async () => {
+    delayedJobs.useIsolation(isolation);
+    const input = { delayMs: HOUR, data: { name: 'ada' }, key: 'greet:ada' };
+    const plain = await delayedJobs.schedule(TenantGreetJob, input);
+    const ofA = await tenantOf.run({ tenant: 'shop-a' }, () =>
+      delayedJobs.schedule(TenantGreetJob, input),
+    );
+    // The abuse case: shop B uses the key of shop A; its job is its own, A's is kept as it was.
+    const ofB = await tenantOf.run({ tenant: 'shop-b' }, () =>
+      delayedJobs.schedule(TenantGreetJob, { ...input, onExists: 'replace' }),
+    );
+    testMatch.same([plain.outcome, ofA.outcome, ofB.outcome], ['added', 'added', 'added']);
+    assert.equal(new Set([plain.id, ofA.id, ofB.id]).size, 3);
+    testMatch.like(await delayedJobs.find(ofA.id), { isolation: { tenant: 'shop-a' } });
+    // A pod that never called useIsolation (a misconfigured worker) does not run them.
+    const store = memoryDelayedStore();
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    const kept = await tenantOf.run({ tenant: 'shop-a' }, async () => {
+      delayedJobs.useIsolation(isolation);
+      return delayedJobs.schedule(TenantGreetJob, { delayMs: HOUR, data: { name: 'cy' } });
+    });
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    testMatch.like(await delayedJobs.runDue(later(2 * HOUR)), { ran: 0, parked: 1 });
+    testMatch.same(ranAs, []);
+    testMatch.like(await delayedJobs.find(kept.id), { lastError: { name: 'DeveloperError' } });
   });
 });

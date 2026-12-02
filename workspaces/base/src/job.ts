@@ -34,6 +34,11 @@ export interface DelayedJobContext<D = unknown> {
   readonly runAt: Date;
   /** Its data, as JSON gives it back. */
   readonly data: D;
+  /**
+   * The isolation values (the tenant) of the call that scheduled it, which the job runs in
+   * (`delayedJobs.useIsolation`); missing for none.
+   */
+  readonly isolation?: Readonly<Record<string, string>>;
   /** Aborted when this pod loses the job's claim or stops; long work checks it. */
   readonly signal: AbortSignal;
 }

@@ -25,6 +25,12 @@ export interface DelayedJobRecord {
   /** The data of the job, as JSON gives it back. */
   readonly data: unknown;
   /**
+   * The isolation values (the tenant) of the call that scheduled the job, which it runs in; set on
+   * the records `delayedJobs.find` and `listParked` answer. A store never gets this field: the
+   * values ride in the `data` it keeps (`{ leyyoIsolated: { isolation, data } }`).
+   */
+  readonly isolation?: Readonly<Record<string, string>>;
+  /**
    * When it is due, ISO 8601 in UTC.
    * @see ISO 8601
    */

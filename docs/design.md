@@ -186,3 +186,37 @@ A job keeps the references of its records (`refs`, from `refsOf` of its class; `
 `RecordRemovedCanceller` of `@leyyo/delayed-entity` hears `{entity}.record-removed` (hub, mode
 `shared`, or the outbox relay) and cancels them with `delayedJobs.cancelByRef`. Optional: the check
 before `run` skips them anyway; it only saves the room they take. A trashed record keeps its jobs.
+
+## 10. The tenant of a job (review 2, common-1594, 2026-12-02)
+
+A job runs in a round of the runner, where no call carries the tenant. Before, a package that
+scheduled tenant work put the isolation into its job's data and ran in it itself (the timeouts of
+`@leyyo/flow-entity`, the ties of `@leyyo/delayed-entity`); any other job ran as no tenant, or as
+the tenant of whatever call ran the round.
+
+- `delayedJobs.useIsolation(isolation)` (`DelayedIsolation`: `capture()`, `runIn(values, work)`,
+  the same shape as `FlowIsolation` of `@leyyo/flow-engine`) makes `schedule` keep the isolation
+  values of its call with the job and run the job's check and work in them. Only the isolation
+  values, never the identity: a job runs later, when the user's rights may be gone, so it never
+  acts as that user. `entityJobIsolation` of `@leyyo/delayed-entity` reads them from
+  `entityContext` (the isolation names of the repositories of the process). The base does not
+  depend on `@leyyo/entity`.
+- Where they are kept: inside the data the store keeps, `{ leyyoIsolated: { isolation, data } }`,
+  wrapped and unwrapped by `delayedJobs` only (`find`, `listParked` and `ctx.data` give the plain
+  data, the values as `isolation`). A column of its own would need a schema change in the SQL
+  store (eight dialects, and existing tables lack it, so the start check would stop every service
+  on upgrade) and in every store written outside; inside the data every store keeps them as they
+  are, and a job without values is stored as before. `refsOf` gets the plain data.
+- A key is one per isolation: the id of a keyed job hashes the isolation key too
+  (`job@key#name=value;...`), so tenant B's `schedule` with tenant A's key never keeps, replaces or
+  runs A's job. Without values the id is the one of before. A keyed job of a tenant scheduled
+  before the release has the old id: a schedule after it adds a second job (the check before `run`
+  of a tied job skips the stale one; the timeouts of `@leyyo/flow-entity` carry the tenant in their
+  key already).
+- A pod without `useIsolation` that claims a job with values parks it (`DeveloperError`, logged)
+  instead of running it as no tenant; it is a setup mistake of that pod, and `reschedule` lets the
+  job wait again.
+- The packages that put the isolation into their data themselves keep doing so; it is the same
+  values, and they keep working in a process that does not attach an isolation.
+
+Tests: delayed-t84, delayed-t85, delayed-t86.

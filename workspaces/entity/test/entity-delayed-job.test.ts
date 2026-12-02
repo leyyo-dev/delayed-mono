@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { DeveloperError, Field } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
 import {
+  BaseDelayedJob,
   delayedJobs,
   DelayedJob,
   type DelayedJobContext,
@@ -11,6 +12,7 @@ import {
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
 import {
   EntityDelayedJob,
+  entityJobIsolation,
   RecordRemovedCanceller,
   recordTies,
   type TiedJobData,
@@ -41,6 +43,24 @@ class Unkept {
 type ReminderData = { readonly note: string } & TiedJobData;
 
 const ran: string[] = [];
+
+/** A ledger line of a tenant: an isolated entity. */
+@Entity('test.billing.Ledger', { isolation: ['tenant'] })
+class Ledger {
+  @Field('leyyo.core.PlainText') id!: string;
+}
+
+/** The tenant of the call: set in a call of a company, missing in a job. */
+let tenant: string | undefined;
+let ledgers: Repo;
+
+/** Writes a ledger line in the tenant it runs in. */
+@DelayedJob()
+class LedgerLineJob extends BaseDelayedJob<{ id: string }> {
+  override async run(ctx: DelayedJobContext<{ id: string }>): Promise<void> {
+    await ledgers.insert({ id: ctx.data.id });
+  }
+}
 
 @DelayedJob()
 class InvoiceReminderJob extends EntityDelayedJob<ReminderData> {
@@ -79,8 +99,13 @@ const runLater = async (): Promise<DelayedJobFinished | undefined> => {
 
 beforeAll(async () => {
   await MemoryEntityStore.create().attach().connect();
-  entityContext.use({ client: () => 'billing-web', user: () => 'ayse' });
+  entityContext.use({
+    client: () => 'billing-web',
+    user: () => 'ayse',
+    isolation: { tenant: () => tenant },
+  });
   invoices = repoOf(Invoice, { collection: 'invoices', ids: 'given' });
+  ledgers = repoOf(Ledger, { collection: 'ledgers', ids: 'given' });
 });
 
 beforeEach(() => {
@@ -92,6 +117,7 @@ afterEach(() => {
   delayedJobs.$testReset();
   ran.length = 0;
   finished.length = 0;
+  tenant = undefined;
 });
 
 afterAll(() => {
@@ -251,5 +277,26 @@ describe('jobs tied to records', () => {
     await drainOutbox(relay);
     assert.equal(await delayedJobs.find(gone.id), undefined);
     assert.notEqual(await delayedJobs.find(kept.id), undefined);
+  });
+});
+
+describe('the tenant of a job on entities', () => {
+  test('[delayed-t86] a job writes the records of the tenant that scheduled it, also when a call of another tenant runs the round', async () => {
+    delayedJobs.useIsolation(entityJobIsolation);
+    tenant = 'velo';
+    const scheduled = await delayedJobs.schedule(LedgerLineJob, {
+      delayMs: HOUR,
+      data: { id: 'line-1' },
+    });
+    assert.deepEqual((await delayedJobs.find(scheduled.id))?.isolation, { tenant: 'velo' });
+    // The abuse case: the round runs in a call of another company.
+    tenant = 'bike-co';
+    assert.equal((await delayedJobs.runDue(later(2 * HOUR))).ran, 1);
+    assert.equal(await ledgers.find('line-1'), undefined);
+    tenant = 'velo';
+    assert.equal((await ledgers.find('line-1'))?.['id'], 'line-1');
+    // A call without isolation values keeps none.
+    tenant = undefined;
+    assert.equal(entityJobIsolation.capture(), undefined);
   });
 });

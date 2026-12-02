@@ -21,6 +21,7 @@ export { DelayedSettings } from './delayed.settings.ts';
 export type { DelayedTime } from './input-tool.ts';
 export { ExistsPolicyItems, type ExistsPolicy } from './exists-policy.ts';
 export type { DelayedJobFinished, DelayedJobHook } from './hook.ts';
+export type { DelayedIsolation } from './job-isolation.ts';
 export { DelayedHost } from './host.ts';
 export { InvalidRunAtError } from './invalid-run-at.error.ts';
 export {

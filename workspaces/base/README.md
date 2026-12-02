@@ -27,7 +27,8 @@ Stability: stable — follows semantic versioning from 1.0.
 # @leyyo/delayed
 
 One-off jobs that run at a time ("in 3 hours", "on 2026-11-26 at 09:00"). A job waits in a store the
-application attaches, survives restarts, runs once across pods and is tried again when it fails.
+application attaches, survives restarts, is run by one pod at a time (delayed-t81, delayed-t82),
+at least once, and is tried again when it fails.
 Short waits (a retry backoff, a debounce) belong to `@leyyo/queue`; jobs on a pattern in code to
 `@leyyo/scheduler`. The design is in `docs/design.md` of the repository.
 
@@ -98,6 +99,31 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
 - `data` is JSON: `run` gets it as JSON gives it back.
 - A job that started (its claim holds) is never replaced, moved or cancelled; it finishes.
 - `reschedule` of a parked job lets it wait again, with its tries back at 0.
+
+## The tenant of a job
+
+A job runs in a round of the runner, where no call carries the tenant. With an isolation attached,
+`schedule` keeps the isolation values of its call with the job (never the caller's identity) and
+the job runs in them, wherever and whenever a round runs it (delayed-t84):
+
+```ts
+import { entityJobIsolation } from '@leyyo/delayed-entity';
+
+delayedJobs.useIsolation(entityJobIsolation); // at startup, in every pod that runs jobs
+```
+
+- `DelayedIsolation` is two functions: `capture()` reads the isolation values of the active call,
+  `runIn(values, work)` runs work in them; `entityJobIsolation` answers them from `entityContext`.
+- `find` and `listParked` give a job's values as `isolation`, and `ctx.isolation` the job's.
+- A key is one per tenant: two tenants scheduling one key get a job each, so a tenant never keeps,
+  replaces or cancels another tenant's job by its key (delayed-t85). A job without isolation
+  values keeps the id it had before.
+- The values ride in the data a store keeps (`{ leyyoIsolated: { isolation, data } }`): every store
+  keeps them, no schema changes.
+- A job of a tenant claimed by a pod that never called `useIsolation` is parked with a
+  `DeveloperError` and logged, never run as no tenant (delayed-t85); `reschedule` lets it wait again
+  once the pod is fixed.
+- Without `useIsolation` a job keeps no isolation values and runs in the round's context, as before.
 
 ## Running
 

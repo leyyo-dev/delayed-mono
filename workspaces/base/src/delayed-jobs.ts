@@ -30,6 +30,7 @@ import { inputTool, type DelayedTime } from './input-tool.ts';
 import { jobCatalog, type KnownJob } from './job-catalog.ts';
 import { delayedJobDef, type BaseDelayedJob, type DelayedJobContext } from './job.ts';
 import { jobIds } from './job-ids.ts';
+import { jobIsolation, type DelayedIsolation } from './job-isolation.ts';
 import { delayedMetrics } from './metrics.ts';
 import type { DelayedJobError, DelayedJobRecord, DelayedStore } from './store.ts';
 
@@ -74,6 +75,14 @@ export interface DelayedJobs {
    */
   use(store: DelayedStore): void;
   /**
+   * Attaches how the isolation (the tenant) of a call is read and given back
+   * (`entityJobIsolation` of `@leyyo/delayed-entity`): `schedule` keeps the isolation values of
+   * its call with the job, never the caller's identity, and the job runs in them, so a job of
+   * tenant A never runs as no tenant or as B. A key is one per isolation: two tenants scheduling
+   * one key get a job each. Without it a job keeps none.
+   */
+  useIsolation(isolation: DelayedIsolation): void;
+  /**
    * Attaches a hook: told when a try of a job ends (`DelayedJobHook`). Only the application
    * attaches.
    */
@@ -98,7 +107,7 @@ export interface DelayedJobs {
    * finishes), `missing` when there is none.
    */
   cancel(id: string): Promise<ChangeOutcome>;
-  /** The job, or `undefined`. */
+  /** The job, or `undefined`; with the isolation values it keeps (`isolation`). */
   find(id: string): Promise<DelayedJobRecord | undefined>;
   /**
    * Cancels the waiting jobs tied to the record of the reference (`refsOf` of their class), e.g.
@@ -229,6 +238,10 @@ class DelayedJobsImpl implements DelayedJobs {
     this._hooks.add(hook);
   }
 
+  useIsolation(isolation: DelayedIsolation): void {
+    jobIsolation.use(isolation);
+  }
+
   async schedule<D>(job: DelayedJobClass<D>, input: ScheduleInput<D>): Promise<ScheduledJob> {
     const known = jobCatalog.know(job);
     const runAt = inputTool.timeOf(input);
@@ -243,12 +256,16 @@ class DelayedJobsImpl implements DelayedJobs {
     const now = new Date();
     const data = inputTool.jsonOf(input.data);
     const refs = (known.cls.prototype as BaseDelayedJob).refsOf(data);
+    // The tenant of the call goes with the job (finding of review 2, common-1594).
+    const isolation = jobIsolation.capture();
+    const isolationKey = jobIsolation.keyOf(isolation);
     const record: DelayedJobRecord = {
-      id: input.key === undefined ? jobIds.create() : jobIds.keyed(known.id, input.key),
+      id:
+        input.key === undefined ? jobIds.create() : jobIds.keyed(known.id, input.key, isolationKey),
       job: known.id,
       ...(input.key === undefined ? {} : { key: input.key }),
       ...(refs.length === 0 ? {} : { refs: [...new Set(refs)] }),
-      data,
+      data: jobIsolation.wrap(data, isolation),
       runAt: runAt.toISOString(),
       createdAt: now.toISOString(),
       attempt: 0,
@@ -299,7 +316,8 @@ class DelayedJobsImpl implements DelayedJobs {
 
   async find(id: string): Promise<DelayedJobRecord | undefined> {
     const store = await this._open();
-    return store.find(id);
+    const found = await store.find(id);
+    return found === undefined ? undefined : this._unwrapped(found);
   }
 
   async listParked(
@@ -309,7 +327,10 @@ class DelayedJobsImpl implements DelayedJobs {
     const limit = Math.min(MAX_PAGE, Math.max(1, Math.trunc(page.limit ?? DEFAULT_PAGE)));
     const offset = Math.max(0, Math.trunc(page.offset ?? 0));
     const found = await store.listParked({ limit, offset });
-    return { items: found.items, pagination: { limit, offset, total: found.total } };
+    return {
+      items: found.items.map((r) => this._unwrapped(r)),
+      pagination: { limit, offset, total: found.total },
+    };
   }
 
   async runDue(at: Date = new Date()): Promise<DueRound> {
@@ -438,6 +459,7 @@ class DelayedJobsImpl implements DelayedJobs {
     this._isStarted = false;
     this._round = undefined;
     jobCatalog.clear();
+    jobIsolation.$testReset();
     this._running.clear();
     this._hooks.$testReset();
   }
@@ -510,6 +532,10 @@ class DelayedJobsImpl implements DelayedJobs {
       this._finished(record, tries, { outcome: 'parked', error });
       return 'parked';
     }
+    const { data, isolation } = jobIsolation.unwrap(record.data);
+    if (isolation !== undefined && !jobIsolation.isAttached) {
+      return this._parkUnisolated(store, record, owner, clock());
+    }
     const leaseMs = Math.max(1, options.leaseMs);
     const hold = async (): Promise<boolean> => {
       const now = clock();
@@ -552,10 +578,12 @@ class DelayedJobsImpl implements DelayedJobs {
         key: record.key,
         attempt,
         runAt: new Date(record.runAt),
-        data: record.data,
+        data,
+        ...(isolation === undefined ? {} : { isolation }),
         signal: controller.signal,
       };
-      const end = await this._invoke(known, ctx);
+      // The job runs in the isolation of the call that scheduled it, never in the round's.
+      const end = await jobIsolation.run(isolation, () => this._invoke(known, ctx));
       return await this._write({ store, record, known, owner, number: attempt, at: clock() }, end);
     } finally {
       clearInterval(renew);
@@ -648,6 +676,36 @@ class DelayedJobsImpl implements DelayedJobs {
       at: new Date().toISOString(),
       ...(end.error === undefined ? {} : { error: end.error }),
     }));
+  }
+
+  /**
+   * Parks a job that keeps isolation values in a process without `useIsolation`: run here, it
+   * would read and write as no tenant.
+   */
+  private async _parkUnisolated(
+    store: DelayedStore,
+    record: DelayedJobRecord,
+    owner: string,
+    at: Date,
+  ): Promise<DelayedJobOutcome> {
+    const error = {
+      name: 'DeveloperError',
+      message: `The job ${record.id} keeps isolation values; delayedJobs.useIsolation(...) is not called in this process`,
+    };
+    log.error('a delayed job of a tenant was parked: no isolation is attached', {
+      job: record.job,
+      jobId: record.id,
+      fix: 'Call delayedJobs.useIsolation(entityJobIsolation) of @leyyo/delayed-entity at startup, then delayedJobs.reschedule the parked job.',
+    });
+    await store.park(record.id, owner, at, { attempt: record.attempt, lastError: error });
+    this._finished(record, record.attempt, { outcome: 'parked', error });
+    return 'parked';
+  }
+
+  /** A kept record as it is given out: its data, and the isolation values it rides with. */
+  private _unwrapped(record: DelayedJobRecord): DelayedJobRecord {
+    const { data, isolation } = jobIsolation.unwrap(record.data);
+    return { ...record, data, ...(isolation === undefined ? {} : { isolation }) };
   }
 
   /** The store, opened once. */
