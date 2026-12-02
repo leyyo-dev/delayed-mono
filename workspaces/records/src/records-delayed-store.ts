@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto';
-import { ConflictError, DeveloperError, logger } from '@leyyo/core';
-import type {
-  AddOutcome,
-  ChangeOutcome,
-  ClaimDueOptions,
-  DelayedJobRecord,
-  DelayedStore,
-  ExistsPolicy,
-  FailedTry,
-  PageRequest,
-  ParkedPage,
+import { config, ConflictError, DeveloperError, logger } from '@leyyo/core';
+import {
+  DelayedSchemaConfig,
+  type AddOutcome,
+  type ChangeOutcome,
+  type ClaimDueOptions,
+  type DelayedJobRecord,
+  type DelayedStore,
+  type ExistsPolicy,
+  type FailedTry,
+  type PageRequest,
+  type ParkedPage,
 } from '@leyyo/delayed';
 import type { StoreValue, StoreWhere } from '@leyyo/entity';
 import {
@@ -33,9 +34,10 @@ export interface RecordsDelayedStoreOptions {
   readonly clockRefreshMs?: number;
   /**
    * Creates the collections and their indexes at `open` unless they exist (`applySchema`);
-   * `false` by default: the schema step `delayed` of `@leyyo/core` makes them (`leyyo run
-   * core.schema`, or at the start where `schemaSteps.isOnStart` says so). Pods that open together
-   * may all create them; an object another pod made meanwhile counts as made.
+   * `false` by default: the schema steps `records.delayed.{store}` and `delayed` of `@leyyo/core`
+   * make them (`leyyo run core.schema`), and in development and test the start does
+   * (`schemaSteps.isOnStart`). Pods that open together may all create them; an object another pod
+   * made meanwhile counts as made.
    */
   readonly shouldCreateCollections?: boolean;
 }
@@ -176,6 +178,8 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
     const base = {
       namespace: DELAYED_RECORDS_NAMESPACE,
       store,
+      // DELAYED_SCHEMA_ON_START, else SCHEMA_ON_START, decides whether the start makes them.
+      schemaOnStart: () => config.get(DelayedSchemaConfig).onStart,
       ...(options.clockRefreshMs === undefined ? {} : { clockRefreshMs: options.clockRefreshMs }),
     };
     this.jobs = RecordCollection.define({
@@ -189,8 +193,12 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
 
   /**
    * Finds the entity store and checks that it gives the clock and `claimDue` (the jobs); with
-   * `shouldCreateCollections`, creates the collections first.
-   * @throws {DeveloperError} `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * `shouldCreateCollections`, creates the collections first. Then `start()` of each collection
+   * makes them where `DELAYED_SCHEMA_ON_START`, else `SCHEMA_ON_START` (`schemaSteps.isOnStart` of
+   * `@leyyo/core`), says so (development and test) and checks that they and their indexes exist,
+   * so in staging and production the start stops until `leyyo run core.schema` made them.
+   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
+   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
    */
   async open(): Promise<void> {
     // The schema first: the start checks that the collections and their indexes exist.

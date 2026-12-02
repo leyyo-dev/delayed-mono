@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, settings } from '@leyyo/core';
+import { config, SchemaConfig, settings } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   BaseDelayedJob,
   DelayedJob,
+  DelayedSchemaConfig,
   delayedJobs,
   type DelayedIsolation,
   type DelayedJobContext,
@@ -150,5 +151,29 @@ describe('the records delayed store', () => {
     // The round runs in a call of another tenant; each job runs in its own.
     await tenantOf.run({ tenant: 'shop-c' }, () => delayedJobs.runDue());
     testMatch.same([...ran].sort(), ['ada@shop-a', 'ada@shop-b']);
+  });
+
+  test('[delayed-t100] DELAYED_SCHEMA_ON_START false keeps open from making the collections in development and test; unset falls back to SCHEMA_ON_START', async () => {
+    const entity = MemoryEntityStore.create('delayed-strict').strictSchema(true).attach();
+    await entity.connect();
+    const store = recordsDelayedStore({ store: 'delayed-strict' });
+    const missing = 'leyyo.entity.records.missing-collection';
+    try {
+      // A test run makes the schema at start by default; the package's own false wins.
+      config.$testSet(SchemaConfig, {});
+      config.$testSet(DelayedSchemaConfig, { onStart: false });
+      assert.equal(await testTool.rejectionCodeOf(store.open()), missing);
+      assert.equal((await store.jobs.collection.inspect())?.hasCollection, false);
+      // Unset: SCHEMA_ON_START decides, off first, then the default of a test run.
+      config.$testSet(DelayedSchemaConfig, {});
+      config.$testSet(SchemaConfig, { onStart: false });
+      assert.equal(await testTool.rejectionCodeOf(store.open()), missing);
+      config.$testSet(SchemaConfig, {});
+      await store.open();
+      assert.equal((await store.jobs.collection.inspect())?.hasCollection, true);
+    } finally {
+      config.$testSet(SchemaConfig, {});
+      config.$testSet(DelayedSchemaConfig, {});
+    }
   });
 });

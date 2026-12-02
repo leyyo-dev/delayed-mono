@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-records",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "The store of Leyyo delayed jobs on the system records of @leyyo/entity-records: jobs wait in a collection of any entity store, claimed by one pod at a time",
   "keywords": [
     "leyyo",
@@ -59,7 +59,7 @@
     "@leyyo/core": "^2.0.141",
     "@leyyo/delayed": "^0.1.12",
     "@leyyo/entity": "^2.0.61",
-    "@leyyo/entity-records": "^2.0.0"
+    "@leyyo/entity-records": "^2.0.5"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.141",
@@ -73,7 +73,7 @@
     "@leyyo/entity-mongodb": "^2.0.24",
     "@leyyo/entity-mysql": "^2.0.23",
     "@leyyo/entity-postgres": "^2.0.23",
-    "@leyyo/entity-records": "^2.0.0",
+    "@leyyo/entity-records": "^2.0.5",
     "@leyyo/sql": "^2.0.33",
     "@leyyo/sql-mysql": "^2.0.20",
     "@leyyo/sql-postgres": "^2.0.23"
