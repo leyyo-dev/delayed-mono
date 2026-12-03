@@ -111,7 +111,7 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
 - Exactly one of `runAt` and `delayMs`. `runAt` is ISO 8601 **with a zone** (`Z` or an offset) and
   kept in UTC; a time without a zone is `InvalidRunAtError`.
 - `data` is JSON: `run` gets it as JSON gives it back.
-- A job that started (its claim holds) is never replaced, moved or cancelled; it finishes.
+- A job that started (its claim holds) is never replaced, moved or cancelled; it finishes (delayed-t13, delayed-t29).
 - `reschedule` of a parked job lets it wait again, with its tries back at 0.
 
 ## The tenant of a job
@@ -143,7 +143,7 @@ delayedJobs.useIsolation(entityJobIsolation); // at startup, in every pod that r
 
 Every pod runs a runner: every `intervalMs` it runs a round of at most `batchSize` due jobs. It
 claims only as many as it has free workers (`concurrency`) and claims again as workers free up, so a
-claimed job starts at once and never waits in a queue while its claim runs out. Each claim holds for
+claimed job starts at once and never waits in a queue while its claim runs out (delayed-t82). Each claim holds for
 `leaseMs` and carries a token of its own (the pod and the claim); right before a job runs, the
 runner holds its claim again, which only that token can do and only before the claim ended: a job
 whose claim ran out and was taken by another pod (or another round) is left to it, not run. The
@@ -160,8 +160,8 @@ ends its process (a crash, an out-of-memory kill) uses up its tries too: when a 
 tries spent, the job is parked with `DelayedJobLostError` instead of running again and again.
 
 Delivery is at least once: a pod that dies holds its jobs until their claims end, then another pod
-runs them again. A run is never stopped by a cancel; `ctx.signal` is aborted when the pod loses the
-claim or stops.
+runs them again (delayed-t101). A run is never stopped by a cancel; `ctx.signal` is aborted when the pod loses the
+claim or stops (delayed-t102).
 
 The times of the runner are the store's clock when the store has one (`DelayedStore.now`; the
 records store reads the database's), so pods whose clocks differ agree on what is due and when a

@@ -575,6 +575,61 @@ describe('delayed jobs', () => {
     assert.equal((await delayedJobs.runDue(later(20 * HOUR))).parked, 0);
     assert.deepEqual(ran, []);
   });
+
+  test('[delayed-t101] a job of a pod that died waits until its claim ends, then another pod runs it', async () => {
+    const store = memoryDelayedStore();
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    const scheduled = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'ada' } });
+    // A pod claimed it and died while it ran: nothing was written after its claim.
+    await store.claimDue({ now: later(1000), limit: 1, owner: 'dead', until: later(HOUR) });
+    assert.equal((await delayedJobs.runDue(later(HOUR - 1000))).ran, 0);
+    assert.deepEqual(ran, []);
+    assert.equal((await delayedJobs.runDue(later(HOUR + 1000))).ran, 1);
+    assert.deepEqual(ran, ['ada']);
+    assert.equal(await store.find(scheduled.id), undefined);
+  });
+
+  test('[delayed-t102] a cancel never stops a running job; its signal is aborted when the pod loses the claim or stops', async () => {
+    const signals: AbortSignal[] = [];
+    @DelayedJob()
+    class UntilAbortedJob extends BaseDelayedJob<{ n: number }> {
+      override run(ctx: DelayedJobContext<{ n: number }>): Promise<void> {
+        signals.push(ctx.signal);
+        return new Promise((resolve) => {
+          ctx.signal.addEventListener('abort', () => {
+            resolve();
+          });
+        });
+      }
+    }
+    const inner = memoryDelayedStore();
+    let isLost = false;
+    const store = Object.assign(Object.create(inner) as DelayedStore, {
+      extend: (...args: Parameters<DelayedStore['extend']>) =>
+        isLost ? Promise.resolve(false) : inner.extend(...args),
+    });
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    setSettings({ leaseMs: 30, intervalMs: 60_000 });
+    const first = await delayedJobs.schedule(UntilAbortedJob, { delayMs: 0, data: { n: 1 } });
+    const round = delayedJobs.runDue();
+    await testTool.until(() => signals.length === 1);
+    assert.equal(await delayedJobs.cancel(first.id), 'running');
+    // The claim is held again every 10 ms meanwhile; the cancel did not reach the run.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(signals[0]?.aborted, false);
+    isLost = true;
+    await testTool.until(() => signals[0]?.aborted === true);
+    await round;
+    isLost = false;
+    await delayedJobs.schedule(UntilAbortedJob, { delayMs: 0, data: { n: 2 } });
+    await delayedJobs.start();
+    await testTool.until(() => signals.length === 2);
+    assert.equal(signals[1]?.aborted, false);
+    await delayedJobs.stop();
+    assert.equal(signals[1].aborted, true);
+  });
 });
 
 describe('the tenant of a job', () => {
