@@ -31,13 +31,16 @@ import { drainOutbox, MemoryEntityStore, repoOf } from '@leyyo/entity/testing';
 
 @Entity('test.billing.Invoice')
 class Invoice {
-  @Field('leyyo.core.PlainText') id!: string;
-  @Field('leyyo.core.PlainText') status!: string;
+  @Field('leyyo.core.PlainText')
+  id!: string;
+  @Field('leyyo.core.PlainText')
+  status!: string;
 }
 
 @Entity('test.billing.Unkept')
 class Unkept {
-  @Field('leyyo.core.PlainText') id!: string;
+  @Field('leyyo.core.PlainText')
+  id!: string;
 }
 
 type ReminderData = { readonly note: string } & TiedJobData;
@@ -47,7 +50,8 @@ const ran: string[] = [];
 /** A ledger line of a tenant: an isolated entity. */
 @Entity('test.billing.Ledger', { isolation: ['tenant'] })
 class Ledger {
-  @Field('leyyo.core.PlainText') id!: string;
+  @Field('leyyo.core.PlainText')
+  id!: string;
 }
 
 /** The tenant of the call: set in a call of a company, missing in a job. */

@@ -10,5 +10,6 @@ export class DelayedSchemaConfig {
    * (`schemaSteps.isOnStart`): on by default in `development` and `test`, off in `staging` and
    * `production`, where the deploy step `leyyo run core.schema` makes it (its step `delayed`).
    */
-  @Field('boolean | undefined') onStart?: boolean;
+  @Field('boolean | undefined')
+  onStart?: boolean;
 }
