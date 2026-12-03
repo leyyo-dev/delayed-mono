@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches, and can be tied to records",
   "keywords": [
     "leyyo",
@@ -36,7 +36,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=24"
@@ -58,11 +59,11 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.153",
     "@leyyo/util-retry": "^2.0.9"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.153",
     "@leyyo/delayed-testing": "*",
     "@leyyo/util-retry": "^2.0.9"
   }
