@@ -5,8 +5,11 @@ import {
   backgroundWork,
   BadRequestError,
   ConflictError,
+  config,
   settings,
   DeveloperError,
+  Injectable,
+  OnVerify,
   nameOf,
   scheduledRounds,
   ServiceUnavailableError,
@@ -407,6 +410,81 @@ describe('delayed jobs', () => {
     await delayedJobs.stop();
     assert.deepEqual(ran, []);
     assert.equal((await delayedJobs.tick({ at: later(1000) })).ran, 1);
+  });
+
+  test('[delayed-t104] the timer does not claim jobs until startup succeeds', async () => {
+    vi.useFakeTimers();
+    setSettings({ isTimed: true, intervalMs: 60_000 });
+    let started = false;
+    const host = new DelayedHost();
+
+    try {
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'timed startup' } });
+      await host.start({
+        stage: 'ready',
+        signal: new AbortController().signal,
+        timeoutMs: 1000,
+        isStartupComplete: () => started,
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      assert.deepEqual(ran, []);
+      started = true;
+      await vi.advanceTimersByTimeAsync(100);
+      assert.deepEqual(ran, ['timed startup']);
+    } finally {
+      await host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  test('[delayed-t105] a failed verify hook rolls back the prepared runner and removes its tick', async () => {
+    setSettings({ isTimed: true, intervalMs: 60_000 });
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'failed startup' } });
+
+    @Injectable()
+    class Refused {
+      @OnVerify()
+      check(): void {
+        assert.ok(scheduledRounds.names.includes('leyyo.delayed'));
+        throw new Error('injected verify failure');
+      }
+    }
+
+    try {
+      const lifecycle = testTool.lifecycle([DelayedHost, Refused]);
+      await assert.rejects(lifecycle.start(), /verify hook Refused\.check failed/);
+      assert.equal(lifecycle.state, 'failed');
+      assert.ok(!scheduledRounds.names.includes('leyyo.delayed'));
+      await testTool.settle(10);
+      assert.deepEqual(ran, []);
+    } finally {
+      await delayedJobs.stop();
+      config.$testReset();
+    }
+  });
+
+  test('[delayed-t106] a scheduled tick waits for startup completion', async () => {
+    setSettings({ isTimed: false });
+    let started = false;
+    const host = new DelayedHost();
+    host.schedule();
+    try {
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'scheduled startup' } });
+      await host.start({
+        stage: 'ready',
+        signal: new AbortController().signal,
+        timeoutMs: 1000,
+        isStartupComplete: () => started,
+      });
+      await scheduledRounds.run();
+      assert.deepEqual(ran, []);
+      started = true;
+      await scheduledRounds.run();
+      assert.deepEqual(ran, ['scheduled startup']);
+    } finally {
+      await host.stop();
+      host.unschedule();
+    }
   });
 
   test('[delayed-t75] the round leyyo.delayed of scheduledRounds ticks the untimed runner from the start until the drain', async () => {

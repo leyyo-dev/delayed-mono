@@ -1,5 +1,6 @@
 import {
   drainNeeds,
+  type HookCall,
   Injectable,
   OnBootstrap,
   OnDrain,
@@ -19,12 +20,15 @@ import { DelayedSettings } from './delayed.settings.ts';
  */
 const DRAIN_MS = 5_000;
 
+// Older Core versions still omit the startup completion predicate.
+type DelayedHookCall = HookCall & { readonly isStartupComplete?: () => boolean };
+
 /** The name of the round of delayed jobs in `scheduledRounds` of `@leyyo/core`. */
 const ROUND = 'leyyo.delayed';
 
 /**
- * Puts delayed jobs into the lifecycle: the runner starts when the application gets ready and
- * stops when it drains: it aborts the running jobs' signals and waits for them at most 5 s. Without
+ * Puts delayed jobs into the lifecycle: the runner prepares during startup, begins claiming after
+ * startup succeeds and stops when the application drains: it aborts the running jobs' signals and waits for them at most 5 s. Without
  * a store and without a job class it starts nothing. It also puts the runner into the "scheduled"
  * entry point of `@leyyo/core`: the round `leyyo.delayed` of `scheduledRounds`, added at bootstrap
  * and removed at shutdown, runs `delayedJobs.tick({ deadline })` at every tick of a platform cron
@@ -36,7 +40,8 @@ export class DelayedHost {
   /** Removes the round added at bootstrap; a no-op once the rounds of core were reset. */
   private static _removeRound: (() => void) | undefined;
   /** Whether the runner started and has not begun to drain: a tick runs jobs only then. */
-  private static _isRunning = false;
+  private static _canTick: (() => boolean) | undefined;
+  private _needsStop = false;
 
   /** Adds the round of delayed jobs to `scheduledRounds`, once. */
   @OnBootstrap()
@@ -44,7 +49,7 @@ export class DelayedHost {
     // Asked of the rounds, not kept here: a test may reset the rounds of core in between.
     if (!scheduledRounds.names.includes(ROUND)) {
       DelayedHost._removeRound = scheduledRounds.add(ROUND, async (t) => {
-        if (!DelayedHost._isRunning || settings.get(DelayedSettings).isTimed) {
+        if (!DelayedHost._canTick?.() || settings.get(DelayedSettings).isTimed) {
           // Before the start, during the drain, or when the runner's own timer runs the rounds.
           return;
         }
@@ -57,20 +62,35 @@ export class DelayedHost {
 
   /** Opens the store and starts the runner. */
   @OnReady()
-  async start(): Promise<void> {
+  async start(call?: DelayedHookCall): Promise<void> {
     if (delayedJobs.isConfigured) {
       // The force exit of the shutdown must cover the drain; the shutdown package warns when not.
       drainNeeds.need('delayed', DRAIN_MS);
     }
-    await delayedJobs.start();
-    DelayedHost._isRunning = delayedJobs.isConfigured;
+    const isStartupComplete = call?.isStartupComplete;
+    this._needsStop = delayedJobs.isConfigured;
+    await delayedJobs.start({ isStartupComplete, signal: call?.signal });
+    call?.signal.throwIfAborted();
+    if (this._needsStop) {
+      DelayedHost._canTick = isStartupComplete ?? (() => true);
+    }
   }
 
   /** Stops the runner and waits for the running jobs. */
   @OnDrain({ timeoutMs: DRAIN_MS })
   async stop(): Promise<void> {
-    DelayedHost._isRunning = false;
+    if (!this._needsStop) {
+      return;
+    }
+    this._needsStop = false;
+    DelayedHost._canTick = undefined;
     await delayedJobs.stop();
+  }
+
+  /** Stops the prepared runner when startup fails and the drain stage is skipped. */
+  @OnShutdown({ timeoutMs: DRAIN_MS })
+  async rollback(): Promise<void> {
+    await this.stop();
   }
 
   /** Removes the round of delayed jobs from `scheduledRounds`. */

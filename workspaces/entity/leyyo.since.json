@@ -1,0 +1,11 @@
+{
+  "leyyo.delayed.entity.RecordSkipReason": "2.0.0",
+  "leyyo.delayed.entity.RecordSkipReason#record-changed": "2.0.0",
+  "leyyo.delayed.entity.RecordSkipReason#record-moved-on": "2.0.0",
+  "leyyo.delayed.entity.RecordSkipReason#record-removed": "2.0.0",
+  "leyyo.delayed.entity.RecordSkipReason#record-trashed": "2.0.0",
+  "leyyo.delayed.entity.RecordSkipReason#records-gone": "2.0.0",
+  "leyyo.delayed.entity.SkipWhen": "2.0.0",
+  "leyyo.delayed.entity.SkipWhen#all": "2.0.0",
+  "leyyo.delayed.entity.SkipWhen#any": "2.0.0"
+}

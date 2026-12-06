@@ -141,7 +141,10 @@ export interface DelayedJobs {
    * opens the store it makes its schema when `schemaSteps.isOnStart` says so
    * (`DELAYED_SCHEMA_ON_START`, else `SCHEMA_ON_START`, else in `development` and `test`).
    */
-  start(): Promise<void>;
+  start(options?: {
+    readonly isStartupComplete?: (() => boolean) | undefined;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<void>;
   /** What the schema step `delayed` would make: the plan of the store, `[]` without a store. */
   planSchema(): Promise<readonly string[]>;
   /** Makes the schema of the store (the step `delayed` of `leyyo run core.schema`); nothing without one. */
@@ -192,6 +195,9 @@ const MAX_PAGE = 100;
 /** The longest wait before a failed job is tried again. */
 const MAX_RETRY_MS = 300_000;
 
+/** Retest startup promptly even when the normal poll interval is long. */
+const STARTUP_POLL_MS = 100;
+
 const emptyRound = (): Record<DelayedJobOutcome, number> => ({
   ran: 0,
   skipped: 0,
@@ -204,6 +210,7 @@ class DelayedJobsImpl implements DelayedJobs {
   private _store: DelayedStore | undefined;
   private _isOpen = false;
   private _isStarted = false;
+  private _isStartupComplete: (() => boolean) | undefined;
   /** Cancels the planned round (`backgroundWork.retryLater`). */
   private _cancelNext: StopWork | undefined;
   private _round: Promise<unknown> | undefined;
@@ -409,7 +416,12 @@ class DelayedJobsImpl implements DelayedJobs {
     }
   }
 
-  async start(): Promise<void> {
+  async start(
+    options: {
+      readonly isStartupComplete?: (() => boolean) | undefined;
+      readonly signal?: AbortSignal | undefined;
+    } = {},
+  ): Promise<void> {
     if (this._isStarted) {
       return;
     }
@@ -430,7 +442,9 @@ class DelayedJobsImpl implements DelayedJobs {
       await this._store.applySchema();
     }
     await this._open();
+    options.signal?.throwIfAborted();
     this._isStarted = true;
+    this._isStartupComplete = options.isStartupComplete;
     const isTimed = settings.get(DelayedSettings).isTimed;
     log.info('started', { store: this._store.name, jobs: jobCatalog.ids, isTimed });
     if (isTimed) {
@@ -448,6 +462,7 @@ class DelayedJobsImpl implements DelayedJobs {
 
   async stop(): Promise<void> {
     this._isStarted = false;
+    this._isStartupComplete = undefined;
     this._cancelNext?.();
     this._cancelNext = undefined;
     for (const controller of this._running) {
@@ -462,6 +477,7 @@ class DelayedJobsImpl implements DelayedJobs {
     this._store = undefined;
     this._isOpen = false;
     this._isStarted = false;
+    this._isStartupComplete = undefined;
     this._round = undefined;
     jobCatalog.clear();
     jobIsolation.$testReset();
@@ -479,6 +495,10 @@ class DelayedJobsImpl implements DelayedJobs {
       return;
     }
     this._cancelNext = backgroundWork.retryLater('leyyo.delayed.DelayedJobs.round', ms, () => {
+      if (this._isStartupComplete?.() === false) {
+        this._next(STARTUP_POLL_MS);
+        return Promise.resolve();
+      }
       const options = settings.get(DelayedSettings);
       const round = this.runDue()
         .then((done) => {
