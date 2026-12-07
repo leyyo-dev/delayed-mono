@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-records",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "description": "The store of Leyyo delayed jobs on the system records of @leyyo/record: jobs wait in a collection of any record store, claimed by one pod at a time",
   "keywords": [
     "leyyo",

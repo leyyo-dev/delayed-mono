@@ -230,7 +230,7 @@ of its own) and `@leyyo/delayed-document` (a CAS loop on `@leyyo/document`), as
 driver of their own. Its README has the mapping of every store method.
 
 - **Names.** The namespace `delayed`: `leyyo_delayed_jobs` and `leyyo_delayed_job_refs` (the prefix
-  `LEYYO_TABLE_PREFIX`). The old tables were unprefixed (`delayed_jobs`, `delayed_job_refs`).
+  `RECORD_TABLE_PREFIX`). The old tables were unprefixed (`delayed_jobs`, `delayed_job_refs`).
 - **A job's fields.** The record is the `DelayedJobRecord` with `state`, `dueAt` (only while it
   waits, so a parked job is never claimed and the claim needs no other condition), `parkedMs` and
   `claimUntil` in milliseconds. The references stay a collection of their own, as the SQL store's
