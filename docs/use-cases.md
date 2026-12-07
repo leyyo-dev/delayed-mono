@@ -15,7 +15,7 @@ to survive a deploy, to go out once, and to wait where the rest of their data is
 (`@nestjs/bullmq`), which keeps its jobs in a Redis that must not lose them, or a cron that scans a
 table the team writes and locks by hand, once per database.
 
-**What Leyyo offers.** One store on the system record layer, whatever the entity store is:
+**What Leyyo offers.** One store on the system record layer, whatever the record store is:
 
 ```ts
 delayedJobs.use(recordsDelayedStore({ store: 'main' })); // PostgreSQL, MySQL, MongoDB, Couchbase, ...

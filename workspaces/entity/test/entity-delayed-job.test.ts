@@ -20,14 +20,15 @@ import {
 import {
   Entity,
   entityContext,
-  entityStores,
   OutboxRelay,
   lookupSources,
   repositories,
   type EntityDocument,
   type Repo,
 } from '@leyyo/entity';
-import { drainOutbox, MemoryEntityStore, repoOf } from '@leyyo/entity/testing';
+import { recordStores } from '@leyyo/record';
+import { drainOutbox, repoOf } from '@leyyo/entity/testing';
+import { MemoryRecordStore } from '@leyyo/record/testing';
 
 @Entity('test.billing.Invoice')
 class Invoice {
@@ -102,7 +103,7 @@ const runLater = async (): Promise<DelayedJobFinished | undefined> => {
 };
 
 beforeAll(async () => {
-  await MemoryEntityStore.create().attach().connect();
+  await MemoryRecordStore.create().attach().connect();
   entityContext.use({
     client: () => 'billing-web',
     user: () => 'ayse',
@@ -125,7 +126,7 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  entityStores.$testReset();
+  recordStores.$testReset();
   cache.$testReset();
   repositories.$testReset();
   entityContext.$testReset();

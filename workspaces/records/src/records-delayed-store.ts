@@ -12,15 +12,20 @@ import {
   type PageRequest,
   type ParkedPage,
 } from '@leyyo/delayed';
-import type { StoreCondition, StoreValue } from '@leyyo/entity';
-import { RECORD_MAX_LIMIT, RecordCollection, type SystemRecord } from '@leyyo/entity-records';
+import {
+  RECORD_MAX_LIMIT,
+  RecordCollection,
+  type StoreCondition,
+  type StoreValue,
+  type SystemRecord,
+} from '@leyyo/record';
 
 /** The namespace of the collections: the tables are `{prefix}delayed_jobs` and `_job_refs`. */
 export const DELAYED_RECORDS_NAMESPACE = 'delayed';
 
 /** Options of `recordsDelayedStore`. */
 export interface RecordsDelayedStoreOptions {
-  /** The entity store the records live in, by name; `main` when left out. */
+  /** The record store the records live in, by name; `main` when left out. */
   readonly store?: string;
   /**
    * How long the offset to the store's clock is used before it is read again, in milliseconds
@@ -38,9 +43,9 @@ export interface RecordsDelayedStoreOptions {
 }
 
 /**
- * The store of delayed jobs on the system records of `@leyyo/entity-records`: the collections
+ * The store of delayed jobs on the system records of `@leyyo/record`: the collections
  * `delayed.jobs` and `delayed.job_refs` (`leyyo_delayed_jobs`, `leyyo_delayed_job_refs`) on any
- * entity store.
+ * record store.
  */
 export interface RecordsDelayedStore extends DelayedStore {
   /** The collection of the jobs, one record per job id. */
@@ -185,13 +190,13 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
   }
 
   /**
-   * Finds the entity store and checks that it gives the clock and `claimDue` (the jobs); with
+   * Finds the record store and checks that it gives the clock and `claimDue` (the jobs); with
    * `shouldCreateCollections`, creates the collections first. Then `start()` of each collection
    * makes them where `DELAYED_SCHEMA_ON_START`, else `SCHEMA_ON_START` (`schemaSteps.isOnStart` of
    * `@leyyo/core`), says so (development and test) and checks that they and their indexes exist,
    * so in staging and production the start stops until `leyyo run core.schema` made them.
-   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
-   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * @throws {DeveloperError} `leyyo.record.missing-collection`,
+   * `leyyo.record.store.not-found`, `leyyo.record.store.no-capability`.
    */
   async open(): Promise<void> {
     // The schema first: the start checks that the collections and their indexes exist.
@@ -526,9 +531,9 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
 }
 
 /**
- * A new store of delayed jobs on the system records of an entity store:
+ * A new store of delayed jobs on the system records of a record store:
  * `delayedJobs.use(recordsDelayedStore({ store: 'main' }))`.
- * @throws {DeveloperError} `leyyo.entity.records.invalid-name` for a configured table prefix that
+ * @throws {DeveloperError} `leyyo.record.invalid-name` for a configured table prefix that
  * makes a name too long (at the first use).
  */
 export function recordsDelayedStore(options: RecordsDelayedStoreOptions = {}): RecordsDelayedStore {

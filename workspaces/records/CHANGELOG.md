@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.6 (2026-12-07)
+
+Move to @leyyo/record: record stores, drivers and RecordStoreHost replace the entity store names
+
 ## 2.0.5 (2026-12-07)
 
 Start delayed jobs only after the lifecycle start completes

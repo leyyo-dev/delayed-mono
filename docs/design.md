@@ -29,10 +29,10 @@ later event of its record, and every round of the relay would scan the waiting i
 | -------------------- | ------------------------ | ------------------------------------------------------------------------------------- |
 | `workspaces/base`    | `@leyyo/delayed`         | scheduling, cancel, the runner, the store contract; a memory store under `/testing`   |
 | `workspaces/testing` | `@leyyo/delayed-testing` | `delayedStoreSuite`, the shared store tests on Vitest; a dev dependency of tests only |
-| `workspaces/records` | `@leyyo/delayed-records` | the store on the system records of `@leyyo/entity-records` (section 11)               |
+| `workspaces/records` | `@leyyo/delayed-records` | the store on the system records of `@leyyo/record` (section 11)                       |
 | `workspaces/entity`  | `@leyyo/delayed-entity`  | jobs tied to records of `@leyyo/entity` (section 5)                                   |
 
-The store follows scheduler-mono: the application names the entity store the records live in,
+The store follows scheduler-mono: the application names the record store the records live in,
 `recordsDelayedStore({ store: 'billing' })`. No Redis store: a lost job is a job that never runs,
 and a lost tie is a job that runs although its record is gone.
 
@@ -225,7 +225,7 @@ Tests: delayed-t84, delayed-t85, delayed-t86.
 
 `@leyyo/delayed-records` (2.0.0, experimental) replaced `@leyyo/delayed-sql` (eight SQL dialects
 of its own) and `@leyyo/delayed-document` (a CAS loop on `@leyyo/document`), as
-`@leyyo/scheduler-records` and `@leyyo/webhook-records` did: the jobs run on every entity store
+`@leyyo/scheduler-records` and `@leyyo/webhook-records` did: the jobs run on every record store
 (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB) with no
 driver of their own. Its README has the mapping of every store method.
 
@@ -250,7 +250,7 @@ driver of their own. Its README has the mapping of every store method.
 - **Races of the database,** as scheduler-records found them: two pods creating the schema at once
   on PostgreSQL (delayed-t89), and an insert that MySQL stops as a deadlock. The record layer
   retries both itself since todo entity-711 of leyyo/common-mono (2026-12-02), and gives `claimDue`
-  a given time and `find` an offset and a count, so the store reads the entity store's collection
+  a given time and `find` an offset and a count, so the store reads the record store's collection
   nowhere.
 - **Locks (lock-2).** The claim is not moved onto `@leyyo/lock`: a job's claim is part of the job's
   own record, so claiming, counting the try, holding it and writing the end are writes of that one
@@ -266,5 +266,5 @@ driver of their own. Its README has the mapping of every store method.
   run.
 
 Tests: the shared suite (delayed-t11 to delayed-t20, delayed-t59, delayed-t67, delayed-t79,
-delayed-t80, delayed-t87) and delayed-t89 on the memory entity store, PostgreSQL, MySQL, MongoDB
+delayed-t80, delayed-t87) and delayed-t89 on the memory record store, PostgreSQL, MySQL, MongoDB
 and Couchbase; delayed-t88, delayed-t90 to delayed-t93 on memory.

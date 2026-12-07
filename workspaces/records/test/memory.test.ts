@@ -17,27 +17,27 @@ import {
   type RecordsDelayedStore,
   type RecordsDelayedStoreOptions,
 } from '@leyyo/delayed-records';
-import { entityStores, type EntityStore } from '@leyyo/entity';
-import { MemoryEntityStore } from '@leyyo/entity/testing';
+import { recordStores, type RecordStore } from '@leyyo/record';
+import { MemoryRecordStore } from '@leyyo/record/testing';
 import { schemaRaceTest } from './schema-race.ts';
 
 let count = 0;
 
-/** A connected memory entity store of its own, on `clock` when given. */
-async function memoryEntityStore(clock?: () => number): Promise<EntityStore> {
+/** A connected memory record store of its own, on `clock` when given. */
+async function memoryRecordStore(clock?: () => number): Promise<RecordStore> {
   count++;
-  const setup = MemoryEntityStore.create(`delayed-${String(count)}`);
+  const setup = MemoryRecordStore.create(`delayed-${String(count)}`);
   const entity = (clock === undefined ? setup : setup.clock(clock)).attach();
   await entity.connect();
   return entity;
 }
 
-/** A records store, its schema made and opened, on a new memory entity store. */
+/** A records store, its schema made and opened, on a new memory record store. */
 async function memoryStore(
   options: RecordsDelayedStoreOptions = {},
   clock?: () => number,
-): Promise<{ readonly store: RecordsDelayedStore; readonly entity: EntityStore }> {
-  const entity = await memoryEntityStore(clock);
+): Promise<{ readonly store: RecordsDelayedStore; readonly entity: RecordStore }> {
+  const entity = await memoryRecordStore(clock);
   const store = recordsDelayedStore({ store: entity.name, ...options });
   await store.applySchema();
   await store.open();
@@ -69,7 +69,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  entityStores.$testReset();
+  recordStores.$testReset();
 });
 
 afterEach(() => {
@@ -81,7 +81,7 @@ afterEach(() => {
 delayedStoreSuite('records on memory', async () => (await memoryStore()).store);
 
 schemaRaceTest('memory', async () => {
-  const name = (await memoryEntityStore()).name;
+  const name = (await memoryRecordStore()).name;
   return Promise.allSettled(
     [1, 2].map((): Promise<void> =>
       recordsDelayedStore({ store: name, shouldCreateCollections: true }).open(),
@@ -154,10 +154,10 @@ describe('the records delayed store', () => {
   });
 
   test('[delayed-t100] DELAYED_SCHEMA_ON_START false keeps open from making the collections in development and test; unset falls back to SCHEMA_ON_START', async () => {
-    const entity = MemoryEntityStore.create('delayed-strict').strictSchema(true).attach();
+    const entity = MemoryRecordStore.create('delayed-strict').strictSchema(true).attach();
     await entity.connect();
     const store = recordsDelayedStore({ store: 'delayed-strict' });
-    const missing = 'leyyo.entity.records.missing-collection';
+    const missing = 'leyyo.record.missing-collection';
     try {
       // A test run makes the schema at start by default; the package's own false wins.
       config.$testSet(SchemaConfig, {});
