@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22 (2026-12-10)
+
+delayed: stop within the lifecycle budget; abort with ServiceUnavailableError
+
 ## 0.1.21 (2026-12-10)
 
 Delayed: bounded renewals and drain, partial claims restored, a job counted as started only when run

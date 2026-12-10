@@ -11,6 +11,7 @@ import {
   registry,
   settings,
   systemInfo,
+  ServiceUnavailableError,
   testResets,
   timeLimits,
   type StopWork,
@@ -487,14 +488,16 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   async stop(timeoutMs?: number): Promise<void> {
-    this._rounds.abort();
+    // A leyyo error as the reason: a job reading `signal.reason` never gets a DOMException.
+    const stopping = new ServiceUnavailableError('The delayed jobs are stopping');
+    this._rounds.abort(stopping);
     this._rounds = new AbortController();
     this._isStarted = false;
     this._isStartupComplete = undefined;
     this._cancelNext?.();
     this._cancelNext = undefined;
     for (const controller of this._running) {
-      controller.abort();
+      controller.abort(stopping);
     }
     const running = this._round;
     if (
@@ -684,7 +687,11 @@ class DelayedJobsImpl implements DelayedJobs {
           .then((isHeld) => {
             if (!isHeld && renew !== undefined) {
               log.warn('the claim of a running delayed job was lost', { jobId });
-              controller.abort();
+              controller.abort(
+                new ServiceUnavailableError('The claim of a running delayed job was lost', {
+                  jobId,
+                }),
+              );
             }
           })
           .catch((e: unknown) => {

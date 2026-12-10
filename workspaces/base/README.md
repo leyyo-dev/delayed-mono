@@ -47,8 +47,10 @@ MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB); 
 `@leyyo/delayed-sql` and `@leyyo/delayed-document` in 2.0 (its README says how jobs of 0.x move).
 
 The runner starts when the application is ready and stops when it drains (`DelayedHost`): it
-aborts the running jobs' `ctx.signal` and waits for them at most 5 s, within the default force
-exit of the shutdown; a job that did not end is claimed again after its claim ends. Without a
+aborts the running jobs' `ctx.signal` and waits for them within the drain hook's budget (5 s, within
+the default force exit of the shutdown) less a tenth of it, at most 1 s, so the hook ends in time; a
+direct `stop()`, or a budget of `0`, waits with no time limit (delayed-t119 to delayed-t121). A job
+that did not end is claimed again after its claim ends. Without a
 store and without a job class nothing starts; a job class without a store stops the start
 (`leyyo.delayed.no-store`). The rounds of the runner's timer are deferred work of
 `backgroundWork` (`@leyyo/core`), so the stop of the application waits for a round's last writes

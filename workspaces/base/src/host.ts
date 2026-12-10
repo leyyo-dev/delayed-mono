@@ -13,12 +13,14 @@ import { delayedJobs } from './delayed-jobs.ts';
 import { DelayedSettings } from './delayed.settings.ts';
 
 /**
- * How long the drain waits for the running jobs, at most: within the default force exit of the
- * shutdown (`INFRA_FORCE_EXIT_AFTER_MS`, 10 s). It need not cover a whole claim (`leaseMs`): the
- * stop aborts `ctx.signal`, and a job that did not end in time is claimed again by another pod
- * once its claim ends (delivery is at least once).
+ * The budget of the drain hook: within the default force exit of the shutdown
+ * (`INFRA_FORCE_EXIT_AFTER_MS`, 10 s). It need not cover a whole claim (`leaseMs`): the stop aborts
+ * `ctx.signal`, and a job that did not end in time is claimed again by another pod once its claim
+ * ends (delivery is at least once).
  */
 const DRAIN_MS = 5_000;
+/** The most the stop keeps back of the hook's budget, so the hook ends before its budget does. */
+const STOP_MARGIN_MS = 1_000;
 
 // Older Core versions still omit the startup completion predicate.
 type DelayedHookCall = HookCall & { readonly isStartupComplete?: () => boolean };
@@ -28,7 +30,9 @@ const ROUND = 'leyyo.delayed';
 
 /**
  * Puts delayed jobs into the lifecycle: the runner prepares during startup, begins claiming after
- * startup succeeds and stops when the application drains: it aborts the running jobs' signals and waits for them at most 5 s. Without
+ * startup succeeds and stops when the application drains: it aborts the running jobs' signals and
+ * waits for them within the hook's budget (less a tenth, at most 1 s), with no limit on a direct
+ * `stop()`. Without
  * a store and without a job class it starts nothing. It also puts the runner into the "scheduled"
  * entry point of `@leyyo/core`: the round `leyyo.delayed` of `scheduledRounds`, added at bootstrap
  * and removed at shutdown, runs `delayedJobs.tick({ deadline })` at every tick of a platform cron
@@ -84,11 +88,18 @@ export class DelayedHost {
     }
     this._needsStop = false;
     DelayedHost._canTick = undefined;
-    const timeoutMs =
-      call === undefined
-        ? DRAIN_MS
-        : Math.max(1, Math.min(DRAIN_MS, Math.floor(call.timeoutMs / 2)));
-    await delayedJobs.stop(timeoutMs);
+    await delayedJobs.stop(this._waitOf(call));
+  }
+
+  /**
+   * How long the stop waits for the running jobs: the hook's budget less a margin (a tenth of it,
+   * at most 1 s) so the hook ends in time; without a budget (a direct call, or `0`) no limit.
+   */
+  private _waitOf(call: HookCall | undefined): number | undefined {
+    if (call === undefined || !(call.timeoutMs > 0)) {
+      return undefined;
+    }
+    return Math.max(1, call.timeoutMs - Math.min(STOP_MARGIN_MS, Math.ceil(call.timeoutMs / 10)));
   }
 
   /** Stops the prepared runner when startup fails and the drain stage is skipped. */

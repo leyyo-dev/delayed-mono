@@ -8,6 +8,7 @@ import {
   config,
   settings,
   DeveloperError,
+  type HookCall,
   Injectable,
   OnVerify,
   nameOf,
@@ -614,6 +615,109 @@ describe('delayed jobs', () => {
     assert.equal(backgroundWork.pending, 0);
     await delayedJobs.stop();
   });
+  describe('the drain waits for running jobs', () => {
+    let started = Promise.withResolvers<AbortSignal>();
+    let gate = Promise.withResolvers<undefined>();
+
+    @DelayedJob()
+    class DrainSlowJob extends BaseDelayedJob<{ n: number }> {
+      override run(ctx: DelayedJobContext<{ n: number }>): Promise<void> {
+        started.resolve(ctx.signal);
+        return gate.promise;
+      }
+    }
+
+    /** Starts a host whose one job runs until `release`, and waits until the job runs. */
+    const startSlow = async (): Promise<{
+      host: DelayedHost;
+      signal: AbortSignal;
+      release: () => void;
+    }> => {
+      started = Promise.withResolvers<AbortSignal>();
+      gate = Promise.withResolvers<undefined>();
+      const current = gate;
+      await delayedJobs.schedule(DrainSlowJob, { delayMs: 0, data: { n: 1 } });
+      setSettings({ intervalMs: 60_000 });
+      const host = new DelayedHost();
+      await host.start();
+      const signal = await started.promise;
+      return {
+        host,
+        signal,
+        release: () => {
+          current.resolve(undefined);
+        },
+      };
+    };
+
+    /** Stops the host and tells whether the stop has ended. */
+    const stopping = (host: DelayedHost, call?: HookCall): { ended: () => boolean } => {
+      let isEnded = false;
+      void host.stop(call).then(() => {
+        isEnded = true;
+      });
+      return { ended: () => isEnded };
+    };
+
+    const drain = (timeoutMs: number): HookCall => ({
+      stage: 'drain',
+      signal: new AbortController().signal,
+      timeoutMs,
+    });
+
+    test('[delayed-t119] a direct stop waits for a running job with no time limit', async () => {
+      const { host, signal, release } = await startSlow();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const stop = stopping(host);
+        await vi.advanceTimersByTimeAsync(60_000);
+        assert.equal(signal.aborted, true);
+        assert.equal(stop.ended(), false);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        await testTool.flush();
+        assert.equal(stop.ended(), true);
+      } finally {
+        release();
+        vi.useRealTimers();
+      }
+    });
+
+    test('[delayed-t120] a drain with a budget waits for a job that ends 3 s after the abort', async () => {
+      const { host, release } = await startSlow();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const stop = stopping(host, drain(5000));
+        await vi.advanceTimersByTimeAsync(3000);
+        assert.equal(stop.ended(), false);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        await testTool.flush();
+        assert.equal(stop.ended(), true);
+      } finally {
+        release();
+        vi.useRealTimers();
+      }
+    });
+
+    test('[delayed-t121] a drain with a budget gives up a tenth (at most 1 s) before the budget ends', async () => {
+      const { host, release } = await startSlow();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const stop = stopping(host, drain(5000));
+        await vi.advanceTimersByTimeAsync(4499);
+        assert.equal(stop.ended(), false);
+        await vi.advanceTimersByTimeAsync(1);
+        await testTool.flush();
+        assert.equal(stop.ended(), true);
+      } finally {
+        release();
+        vi.useRealTimers();
+        await backgroundWork.settle();
+      }
+    });
+  });
+
   test('[delayed-t81] slow jobs past the lease never run twice beside a second runner', async () => {
     vi.useFakeTimers({
       toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
