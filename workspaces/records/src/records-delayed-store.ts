@@ -335,11 +335,32 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
       now,
     });
     const counted: DelayedJobRecord[] = [];
-    for (const found of claimed) {
-      const job = await this._count(found, options.owner);
-      if (job !== undefined) {
-        counted.push(job);
+    try {
+      for (const found of claimed) {
+        const job = await this._count(found, options.owner);
+        if (job !== undefined) {
+          counted.push(job);
+        }
       }
+    } catch (e) {
+      // The write whose result was lost may also have incremented its attempt.
+      await Promise.all(
+        claimed.map(async (found) => {
+          try {
+            const previousAttempt = jobOf(found.value).attempt;
+            await this._release(found.key, options.owner, (stored) => ({
+              ...unclaimed(stored),
+              attempt: previousAttempt,
+            }));
+          } catch (cleanupError) {
+            log.warn('an unstarted record claim could not be released', cleanupError, {
+              store: this.name,
+              jobId: found.key,
+            });
+          }
+        }),
+      );
+      throw e;
     }
     return counted.sort(
       (a, b) => Date.parse(a.runAt) - Date.parse(b.runAt) || a.id.localeCompare(b.id),
@@ -353,6 +374,13 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
         ? { result: false }
         : { write: jobBody({ ...stored, claimedUntil: until.toISOString() }), result: true };
     });
+  }
+
+  async releaseUnstarted(id: string, owner: string): Promise<void> {
+    await this._release(id, owner, (stored) => ({
+      ...unclaimed(stored),
+      attempt: Math.max(0, stored.attempt - 1),
+    }));
   }
 
   async retry(id: string, owner: string, runAt: Date, failed: FailedTry): Promise<void> {

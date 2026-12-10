@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21 (2026-12-10)
+
+Delayed: bounded renewals and drain, partial claims restored, a job counted as started only when run
+
 ## 0.1.20 (2026-12-07)
 
 Move to @leyyo/record: record stores, drivers and RecordStoreHost replace the entity store names

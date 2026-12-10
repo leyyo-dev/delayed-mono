@@ -145,6 +145,11 @@ export interface DelayedStore {
    * `now`; `false` otherwise. The runner calls it right before a job runs, and while it runs.
    */
   extend(id: string, owner: string, until: Date, now: Date): Promise<boolean>;
+  /**
+   * Releases a still-owned claim whose handler never started. Restores the previous attempt count
+   * and preserves the schedule and last error. Stores without it rely on lease expiry.
+   */
+  releaseUnstarted?(id: string, owner: string): Promise<void>;
   /** A failed try that is tried again: the new `runAt`, the tries and the error; frees the claim. */
   retry(id: string, owner: string, runAt: Date, failed: FailedTry): Promise<void>;
   /** A failed last try: parks the job with its tries and error; frees the claim. */

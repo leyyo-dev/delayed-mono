@@ -12,6 +12,7 @@ import {
   settings,
   systemInfo,
   testResets,
+  timeLimits,
   type StopWork,
   type HookTransport,
 } from '@leyyo/core';
@@ -132,8 +133,8 @@ export interface DelayedJobs {
   /**
    * Runs rounds of due jobs until a round finds less than a batch or the deadline passes: what a
    * platform's scheduled trigger calls where no process keeps a timer (`DelayedSettings.isTimed:
-   * false`; a function, an edge isolate). Gives what the rounds did, summed. The jobs that come due
-   * after it wait for the next tick, so the trigger's period is the precision.
+   * false`; a function, an edge isolate). No handler starts after the deadline. Returns the outcomes
+   * of work that already started, summed.
    */
   tick(options?: { readonly at?: Date; readonly deadline?: Date }): Promise<DueRound>;
   /**
@@ -149,8 +150,8 @@ export interface DelayedJobs {
   planSchema(): Promise<readonly string[]>;
   /** Makes the schema of the store (the step `delayed` of `leyyo run core.schema`); nothing without one. */
   applySchema(): Promise<void>;
-  /** Stops the timer, aborts the running jobs' signals and waits for them. */
-  stop(): Promise<void>;
+  /** Stops the timer, aborts the running jobs, and waits up to the supplied budget if given. */
+  stop(timeoutMs?: number): Promise<void>;
   /** Whether a store was given. */
   readonly isConfigured: boolean;
   /** Only for tests: forgets the store, the hooks and the jobs, and stops the timer. */
@@ -214,6 +215,7 @@ class DelayedJobsImpl implements DelayedJobs {
   /** Cancels the planned round (`backgroundWork.retryLater`). */
   private _cancelNext: StopWork | undefined;
   private _round: Promise<unknown> | undefined;
+  private _rounds = new AbortController();
   private readonly _running = new Set<AbortController>();
   private readonly _hooks = new HookSet<DelayedJobHook>('delayed', '@leyyo/delayed');
   /** The name of this pod; a claim's token is it and the claim's own id. */
@@ -344,11 +346,23 @@ class DelayedJobsImpl implements DelayedJobs {
     };
   }
 
-  async runDue(time?: Date): Promise<DueRound> {
+  runDue(time?: Date): Promise<DueRound> {
+    return this._runDue(this._rounds.signal, time);
+  }
+
+  private async _runDue(signal: AbortSignal, time?: Date, deadlineMs?: number): Promise<DueRound> {
+    const stopped = (): boolean =>
+      signal.aborted || (deadlineMs !== undefined && !(Date.now() < deadlineMs));
+    const round = emptyRound();
+    if (stopped()) {
+      return round;
+    }
     const store = await this._open();
+    if (stopped()) {
+      return round;
+    }
     const at = time ?? (await this._now(store));
     const options = settings.get(DelayedSettings);
-    const round = emptyRound();
     const batch = Math.max(1, options.batchSize);
     const slots = Math.max(1, options.concurrency);
     // The round's clock: `at`, moving on with the time the round takes.
@@ -360,20 +374,25 @@ class DelayedJobsImpl implements DelayedJobs {
     let isDrained = false;
     // A claim takes only as many jobs as there are free workers, so every claimed job starts at
     // once and its claim is held from the start; a job waiting in a queue would lose it.
-    while (failure === undefined && !isDrained && taken < batch) {
+    while (!stopped() && failure === undefined && !isDrained && taken < batch) {
       const free = Math.min(slots - running.size, batch - taken);
       if (free > 0) {
         const now = clock();
         const claim = { now, owner: `${this._owner}/${jobIds.create()}` };
-        const claimed = await store.claimDue({
-          ...claim,
-          limit: free,
-          until: new Date(now.getTime() + Math.max(1, options.leaseMs)),
-        });
+        const claimed = await store
+          .claimDue({
+            ...claim,
+            limit: free,
+            until: new Date(now.getTime() + Math.max(1, options.leaseMs)),
+          })
+          .catch((e: unknown) => {
+            failure ??= { e };
+            return [];
+          });
         taken += claimed.length;
         isDrained = claimed.length < free;
         for (const record of claimed) {
-          const work: Promise<void> = this._try(store, record, claim.owner, clock)
+          const work: Promise<void> = this._try(store, record, claim.owner, { clock, stopped })
             .then((outcome) => {
               if (outcome !== undefined) {
                 round[outcome]++;
@@ -399,9 +418,11 @@ class DelayedJobsImpl implements DelayedJobs {
 
   async tick(options: { readonly at?: Date; readonly deadline?: Date } = {}): Promise<DueRound> {
     const total = emptyRound();
+    const signal = this._rounds.signal;
     const batchSize = Math.max(1, settings.get(DelayedSettings).batchSize);
+    const deadlineMs = options.deadline?.getTime();
     for (;;) {
-      const round = await this.runDue(options.at);
+      const round = await this._runDue(signal, options.at, deadlineMs);
       let count = 0;
       for (const outcome of Object.keys(round) as DelayedJobOutcome[]) {
         total[outcome] += round[outcome];
@@ -409,7 +430,8 @@ class DelayedJobsImpl implements DelayedJobs {
       }
       if (
         count < batchSize ||
-        (options.deadline !== undefined && Date.now() >= options.deadline.getTime())
+        signal.aborted ||
+        (deadlineMs !== undefined && Date.now() >= deadlineMs)
       ) {
         return total;
       }
@@ -431,6 +453,7 @@ class DelayedJobsImpl implements DelayedJobs {
       }
       return;
     }
+    const signal = this._rounds.signal;
     for (const cls of registry.classesBy(delayedJobDef)) {
       jobCatalog.know(cls);
     }
@@ -443,6 +466,9 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     await this._open();
     options.signal?.throwIfAborted();
+    if (signal.aborted) {
+      return;
+    }
     this._isStarted = true;
     this._isStartupComplete = options.isStartupComplete;
     const isTimed = settings.get(DelayedSettings).isTimed;
@@ -460,7 +486,9 @@ class DelayedJobsImpl implements DelayedJobs {
     await this._store?.applySchema?.();
   }
 
-  async stop(): Promise<void> {
+  async stop(timeoutMs?: number): Promise<void> {
+    this._rounds.abort();
+    this._rounds = new AbortController();
     this._isStarted = false;
     this._isStartupComplete = undefined;
     this._cancelNext?.();
@@ -468,10 +496,21 @@ class DelayedJobsImpl implements DelayedJobs {
     for (const controller of this._running) {
       controller.abort();
     }
-    await this._round;
+    const running = this._round;
+    if (
+      running !== undefined &&
+      timeoutMs !== undefined &&
+      (await timeLimits.outlasts(running, timeoutMs))
+    ) {
+      log.warn('a delayed job round did not stop in time', { timeoutMs });
+      return;
+    }
+    await running;
   }
 
   $testReset(): void {
+    this._rounds.abort();
+    this._rounds = new AbortController();
     this._cancelNext?.();
     this._cancelNext = undefined;
     this._store = undefined;
@@ -490,24 +529,24 @@ class DelayedJobsImpl implements DelayedJobs {
    * is a planned try of `backgroundWork` (unref'd on Node.js, due at the next tick on an isolate),
    * and the round is deferred work, so the stop of the application waits for its last writes.
    */
-  private _next(ms: number): void {
-    if (!this._isStarted) {
+  private _next(ms: number, signal = this._rounds.signal): void {
+    if (!this._isStarted || signal.aborted) {
       return;
     }
     this._cancelNext = backgroundWork.retryLater('leyyo.delayed.DelayedJobs.round', ms, () => {
       if (this._isStartupComplete?.() === false) {
-        this._next(STARTUP_POLL_MS);
+        this._next(STARTUP_POLL_MS, signal);
         return Promise.resolve();
       }
       const options = settings.get(DelayedSettings);
-      const round = this.runDue()
+      const round = this._runDue(signal)
         .then((done) => {
           const count = Object.values(done).reduce((sum, i) => sum + i, 0);
-          this._next(count >= Math.max(1, options.batchSize) ? 0 : options.intervalMs);
+          this._next(count >= Math.max(1, options.batchSize) ? 0 : options.intervalMs, signal);
         })
         .catch((e: unknown) => {
           log.warn('a round of delayed jobs failed; the next one tries again', e);
-          this._next(options.intervalMs);
+          this._next(options.intervalMs, signal);
         });
       this._round = round;
       backgroundWork.defer(round);
@@ -523,8 +562,11 @@ class DelayedJobsImpl implements DelayedJobs {
     store: DelayedStore,
     record: DelayedJobRecord,
     owner: string,
-    clock: () => Date,
+    { clock, stopped }: { readonly clock: () => Date; readonly stopped: () => boolean },
   ): Promise<DelayedJobOutcome | undefined> {
+    if (stopped()) {
+      return this._releaseUnstarted(store, record, owner);
+    }
     // The claim raised `attempt`: this try counts before it runs.
     const attempt = record.attempt;
     const known = jobCatalog.findByName(record.job);
@@ -567,7 +609,11 @@ class DelayedJobsImpl implements DelayedJobs {
       return store.extend(record.id, owner, new Date(now.getTime() + leaseMs), now);
     };
     // Still ours and not ended, right before the work: a claim that ended may be another pod's now.
-    if (!(await hold())) {
+    const isHeld = await hold();
+    if (stopped()) {
+      return this._releaseUnstarted(store, record, owner);
+    }
+    if (!isHeld) {
       log.warn('the claim of a delayed job ended before it ran; it is left to its new holder', {
         job: known.id,
         jobId: record.id,
@@ -576,27 +622,10 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     const controller = new AbortController();
     this._running.add(controller);
-    // A plain timer on purpose, not `backgroundWork.every`: it lives only while this job runs, which
-    // the round (and so the stop) waits for; on an isolate a loop of `backgroundWork` runs only at
-    // the next tick, and the claim would end under a job run by a platform cron.
-    const renew = setInterval(
-      () => {
-        void hold()
-          .then((isHeld) => {
-            if (!isHeld) {
-              log.warn('the claim of a running delayed job was lost', { jobId: record.id });
-              controller.abort();
-            }
-          })
-          .catch((e: unknown) => {
-            log.warn('the claim of a running delayed job was not held longer', e);
-          });
-      },
-      Math.max(1, Math.floor(leaseMs / 3)),
-    );
-    renew.unref();
+    const stopRenewal = this._renewWhileRunning(record.id, leaseMs, controller, hold);
     try {
-      delayedMetrics.started(known.id, (clock().getTime() - Date.parse(record.runAt)) / 1000);
+      // Measured now, counted only for a try that really started (not released unstarted).
+      const lagSeconds = (clock().getTime() - Date.parse(record.runAt)) / 1000;
       const ctx: DelayedJobContext = {
         job: known.id,
         jobId: record.id,
@@ -608,16 +637,89 @@ class DelayedJobsImpl implements DelayedJobs {
         signal: controller.signal,
       };
       // The job runs in the isolation of the call that scheduled it, never in the round's.
-      const end = await jobIsolation.run(isolation, () => this._invoke(known, ctx));
+      const end = await jobIsolation.run(isolation, () => this._invoke(known, ctx, stopped));
+      if (end === undefined) {
+        await this._releaseUnstarted(store, record, owner);
+        return undefined;
+      }
+      delayedMetrics.started(known.id, lagSeconds);
       return await this._write({ store, record, known, owner, number: attempt, at: clock() }, end);
     } finally {
-      clearInterval(renew);
+      stopRenewal();
       this._running.delete(controller);
     }
   }
 
+  private async _releaseUnstarted(
+    store: DelayedStore,
+    record: DelayedJobRecord,
+    owner: string,
+  ): Promise<undefined> {
+    try {
+      await store.releaseUnstarted?.(record.id, owner);
+    } catch (e) {
+      log.warn('an unstarted delayed job could not be released', e, { jobId: record.id });
+    }
+    return undefined;
+  }
+
+  /** Starts a heartbeat that never overlaps its writes and stops when the job aborts. */
+  private _renewWhileRunning(
+    jobId: string,
+    leaseMs: number,
+    controller: AbortController,
+    hold: () => Promise<boolean>,
+  ): () => void {
+    // A plain timer on purpose, not `backgroundWork.every`: it lives only while this job runs, which
+    // the round (and so the stop) waits for; on an isolate a loop of `backgroundWork` runs only at
+    // the next tick, and the claim would end under a job run by a platform cron.
+    let renewing = false;
+    let renew: NodeJS.Timeout | undefined = setInterval(
+      () => {
+        if (renewing) {
+          return;
+        }
+        renewing = true;
+        void hold()
+          .then((isHeld) => {
+            if (!isHeld && renew !== undefined) {
+              log.warn('the claim of a running delayed job was lost', { jobId });
+              controller.abort();
+            }
+          })
+          .catch((e: unknown) => {
+            if (renew !== undefined) {
+              log.warn('the claim of a running delayed job was not held longer', e);
+            }
+          })
+          .finally(() => {
+            renewing = false;
+          });
+      },
+      Math.max(1, Math.floor(leaseMs / 3)),
+    );
+    renew.unref();
+    const stopRenewal = (): void => {
+      clearInterval(renew);
+      renew = undefined;
+    };
+    controller.signal.addEventListener('abort', stopRenewal, { once: true });
+    return () => {
+      controller.signal.removeEventListener('abort', stopRenewal);
+      stopRenewal();
+    };
+  }
+
   /** Asks the job's checks, then runs it; never throws. */
-  private async _invoke(known: KnownJob, ctx: DelayedJobContext): Promise<TryEnd> {
+  private async _invoke(
+    known: KnownJob,
+    ctx: DelayedJobContext,
+    stopped: () => boolean,
+  ): Promise<TryEnd | undefined> {
+    const cannotStart = (): boolean => ctx.signal.aborted || stopped();
+    if (cannotStart()) {
+      return undefined;
+    }
     const prepare = (): void => {
       messaging.setAll({
         system: 'delayed',
@@ -628,6 +730,9 @@ class DelayedJobsImpl implements DelayedJobs {
       callHandler.set('source', known.id);
     };
     const checked = await known.check.invoke(ctx, prepare);
+    if (cannotStart()) {
+      return undefined;
+    }
     if (!checked.ok) {
       return {
         outcome: 'failed',

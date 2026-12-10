@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.8 (2026-12-10)
+
+Delayed: bounded renewals and drain, partial claims restored, a job counted as started only when run
+
 ## 2.0.7 (2026-12-07)
 
 Docs: RECORD_TABLE_PREFIX, the new name of the record table prefix

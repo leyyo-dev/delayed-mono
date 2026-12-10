@@ -78,19 +78,23 @@ export class DelayedHost {
 
   /** Stops the runner and waits for the running jobs. */
   @OnDrain({ timeoutMs: DRAIN_MS })
-  async stop(): Promise<void> {
+  async stop(call?: HookCall): Promise<void> {
     if (!this._needsStop) {
       return;
     }
     this._needsStop = false;
     DelayedHost._canTick = undefined;
-    await delayedJobs.stop();
+    const timeoutMs =
+      call === undefined
+        ? DRAIN_MS
+        : Math.max(1, Math.min(DRAIN_MS, Math.floor(call.timeoutMs / 2)));
+    await delayedJobs.stop(timeoutMs);
   }
 
   /** Stops the prepared runner when startup fails and the drain stage is skipped. */
   @OnShutdown({ timeoutMs: DRAIN_MS })
-  async rollback(): Promise<void> {
-    await this.stop();
+  async rollback(call?: HookCall): Promise<void> {
+    await this.stop(call);
   }
 
   /** Removes the round of delayed jobs from `scheduledRounds`. */

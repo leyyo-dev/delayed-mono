@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, SchemaConfig, settings } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -104,6 +104,58 @@ describe('the records delayed store', () => {
       'collection leyyo_delayed_job_refs, index ix_leyyo_delayed_job_refs_ref (ref, jobId), ' +
         'index ix_leyyo_delayed_job_refs_job (jobId)',
     ]);
+  });
+
+  test('[delayed-t117] a partial attempt count releases the whole claim and restores prior attempts', async () => {
+    const { store } = await memoryStore();
+    const now = new Date();
+    const ids = ['first', 'second', 'third'];
+    for (const [offset, id] of ids.entries()) {
+      await store.add(
+        {
+          id,
+          job: 'test.Job',
+          data: {},
+          runAt: new Date(now.getTime() - 3 + offset).toISOString(),
+          createdAt: now.toISOString(),
+          attempt: 2,
+        },
+        'keep',
+        now,
+      );
+    }
+    const failure = new Error('the count write response was lost');
+    const update = store.jobs.update.bind(store.jobs);
+    const writes = vi
+      .spyOn(store.jobs, 'update')
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(async (...args) => {
+        await update(...args);
+        throw failure;
+      });
+    const until = new Date(now.getTime() + 60_000);
+    try {
+      await assert.rejects(
+        store.claimDue({ now, until, owner: 'first-owner', limit: 3 }),
+        (error: unknown) => error === failure,
+      );
+      const pending = await Promise.all(ids.map((id) => store.find(id)));
+      assert.deepEqual(
+        pending.map((job) => job?.claimedBy),
+        [undefined, undefined, undefined],
+      );
+      assert.deepEqual(
+        pending.map((job) => job?.attempt),
+        [2, 2, 2],
+      );
+      const next = await store.claimDue({ now, until, owner: 'next-owner', limit: 3 });
+      assert.deepEqual(
+        next.map((job) => job.attempt),
+        [3, 3, 3],
+      );
+    } finally {
+      writes.mockRestore();
+    }
   });
 
   test('[delayed-t92] the rounds and a wait count from the store clock, not the pod clock', async () => {

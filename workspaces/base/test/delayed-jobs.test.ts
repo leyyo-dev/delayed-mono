@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { afterEach, beforeEach, describe, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import {
   backgroundWork,
@@ -13,6 +13,7 @@ import {
   nameOf,
   scheduledRounds,
   ServiceUnavailableError,
+  timeLimits,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -23,6 +24,7 @@ import {
   DelayedJobRunningError,
   DelayedSettings,
   delayedJobs,
+  delayedMetrics,
   InvalidRunAtError,
   type DelayedIsolation,
   type DelayedJobContext,
@@ -393,13 +395,83 @@ describe('delayed jobs', () => {
     assert.deepEqual([...ran].sort(), ['a', 'b', 'c', 'd', 'e']);
   });
 
-  test('[delayed-t73] tick stops at its deadline', async () => {
-    setSettings({ batchSize: 1 });
-    for (const name of ['a', 'b', 'c']) {
-      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name } });
+  test('[delayed-t73] an expired cron deadline prevents even the first claim', async () => {
+    delayedJobs.$testReset();
+    const store = memoryDelayedStore();
+    const claim = vi.spyOn(store, 'claimDue');
+    delayedJobs.use(store);
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'due' } });
+    try {
+      const total = await delayedJobs.tick({ at: later(1000), deadline: new Date(0) });
+      assert.equal(total.ran, 0);
+      assert.equal(claim.mock.calls.length, 0);
+    } finally {
+      claim.mockRestore();
     }
-    const total = await delayedJobs.tick({ at: later(1000), deadline: new Date(0) });
-    assert.equal(total.ran, 1);
+  });
+
+  test.each(['claim', 'extend', 'check'] as const)(
+    '[delayed-t114] a job stays pending when %s returns after the cron deadline',
+    async (stage) => {
+      delayedJobs.$testReset();
+      const store = memoryDelayedStore();
+      delayedJobs.use(store);
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const advanceAfter = async <T>(work: Promise<T>): Promise<T> => {
+        const value = await work;
+        now += 101;
+        return value;
+      };
+      const claimDue = store.claimDue.bind(store);
+      const extendLease = store.extend.bind(store);
+      const claim = vi.spyOn(store, 'claimDue');
+      const extend = vi.spyOn(store, 'extend');
+      const check = vi.spyOn(GreetJob.prototype, 'findSkipReason');
+      if (stage === 'claim') {
+        claim.mockImplementationOnce((options) => advanceAfter(claimDue(options)));
+      } else if (stage === 'extend') {
+        extend.mockImplementationOnce((...args) => advanceAfter(extendLease(...args)));
+      } else {
+        check.mockImplementationOnce(() => advanceAfter(Promise.resolve(undefined)));
+      }
+      try {
+        const job = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: stage } });
+        assert.equal((await delayedJobs.tick({ deadline: new Date(now + 100) })).ran, 0);
+        assert.deepEqual(ran, []);
+        const pending = await store.find(job.id);
+        assert.ok(pending);
+        assert.equal(pending.attempt, 0);
+        assert.equal(pending.claimedBy, undefined);
+        assert.equal((await delayedJobs.runDue()).ran, 1);
+      } finally {
+        claim.mockRestore();
+        extend.mockRestore();
+        check.mockRestore();
+        clock.mockRestore();
+      }
+    },
+  );
+
+  test('[delayed-t115] cron counts the handler that finishes after its deadline', async () => {
+    setSettings({ batchSize: 2, concurrency: 1 });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const run = vi.spyOn(GreetJob.prototype, 'run').mockImplementationOnce((ctx) => {
+      ran.push(ctx.data.name);
+      now += 101;
+      return Promise.resolve();
+    });
+    try {
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'first' } });
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'second' } });
+      assert.equal((await delayedJobs.tick({ deadline: new Date(now + 100) })).ran, 1);
+      assert.equal(ran.length, 1);
+      assert.equal((await delayedJobs.runDue()).ran, 1);
+    } finally {
+      run.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   test('[delayed-t74] without isTimed the started runner runs nothing on its own', async () => {
@@ -666,6 +738,234 @@ describe('delayed jobs', () => {
     assert.equal((await delayedJobs.runDue(later(HOUR + 1000))).ran, 1);
     assert.deepEqual(ran, ['ada']);
     assert.equal(await store.find(scheduled.id), undefined);
+  });
+
+  test('[delayed-t109] a pending renewal never overlaps and drain stops future renewals', async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const finishJob = Promise.withResolvers<undefined>();
+    const finishRenewal = Promise.withResolvers<boolean>();
+    @DelayedJob()
+    class DrainingLeaseJob extends BaseDelayedJob<{ n: number }> {
+      override run(ctx: DelayedJobContext<{ n: number }>): Promise<void> {
+        entered.resolve(ctx.signal);
+        return finishJob.promise;
+      }
+    }
+
+    const store = memoryDelayedStore();
+    const extend = store.extend.bind(store);
+    const renewals = vi
+      .spyOn(store, 'extend')
+      .mockImplementationOnce(extend)
+      .mockReturnValueOnce(finishRenewal.promise);
+    delayedJobs.$testReset();
+    delayedJobs.use(store);
+    setSettings({ leaseMs: 3000 });
+    await delayedJobs.schedule(DrainingLeaseJob, { delayMs: 0, data: { n: 1 } });
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const round = delayedJobs.runDue();
+    try {
+      const signal = await entered.promise;
+      await vi.advanceTimersByTimeAsync(3000);
+      const duringPending = renewals.mock.calls.length;
+      await delayedJobs.stop();
+      assert.equal(signal.aborted, true);
+      finishRenewal.resolve(true);
+      await vi.advanceTimersByTimeAsync(3000);
+      assert.equal(renewals.mock.calls.length, duringPending);
+      assert.equal(duringPending, 2);
+    } finally {
+      finishRenewal.resolve(true);
+      finishJob.resolve(undefined);
+      await round;
+      vi.useRealTimers();
+      renewals.mockRestore();
+    }
+  });
+
+  test.each(['claim', 'extend'] as const)(
+    '[delayed-t110] drain prevents a job from starting after a pending %s',
+    async (stage) => {
+      delayedJobs.$testReset();
+      const store = memoryDelayedStore();
+      delayedJobs.use(store);
+      const entered = Promise.withResolvers<undefined>();
+      const resume = Promise.withResolvers<undefined>();
+      const afterWrite = async <T>(write: Promise<T>): Promise<T> => {
+        const result = await write;
+        entered.resolve(undefined);
+        await resume.promise;
+        return result;
+      };
+      const claim = store.claimDue.bind(store);
+      const extend = store.extend.bind(store);
+      if (stage === 'claim') {
+        vi.spyOn(store, 'claimDue').mockImplementationOnce((options) => afterWrite(claim(options)));
+      } else {
+        vi.spyOn(store, 'extend').mockImplementationOnce((...args) => afterWrite(extend(...args)));
+      }
+      const job = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: stage } });
+      const round = delayedJobs.runDue();
+      try {
+        await entered.promise;
+        await delayedJobs.stop();
+        resume.resolve(undefined);
+        assert.equal((await round).ran, 0);
+        assert.deepEqual(ran, []);
+        const pending = await store.find(job.id);
+        assert.ok(pending);
+        assert.equal(pending.attempt, 0);
+        assert.equal(pending.claimedBy, undefined);
+        assert.equal((await delayedJobs.runDue()).ran, 1);
+      } finally {
+        resume.resolve(undefined);
+        await round;
+      }
+    },
+  );
+
+  test('[delayed-t112] a precondition completing after drain cannot start the job handler', async () => {
+    const checked = Promise.withResolvers<AbortSignal>();
+    const resume = Promise.withResolvers<undefined>();
+    let calls = 0;
+    @DelayedJob()
+    class DrainingCheckJob extends BaseDelayedJob<{ n: number }> {
+      override findSkipReason(ctx: DelayedJobContext<{ n: number }>): Promise<undefined> {
+        checked.resolve(ctx.signal);
+        return resume.promise;
+      }
+
+      override run(): Promise<void> {
+        calls++;
+        return Promise.resolve();
+      }
+    }
+
+    const job = await delayedJobs.schedule(DrainingCheckJob, { delayMs: 0, data: { n: 1 } });
+    const round = delayedJobs.runDue();
+    try {
+      const signal = await checked.promise;
+      await delayedJobs.stop();
+      assert.equal(signal.aborted, true);
+      resume.resolve(undefined);
+      assert.equal((await round).ran, 0);
+      assert.equal(calls, 0);
+      assert.equal((await delayedJobs.find(job.id))?.attempt, 0);
+    } finally {
+      resume.resolve(undefined);
+      await round;
+    }
+  });
+
+  test('[delayed-t118] a job released unstarted after drain is not counted as started', async () => {
+    const checked = Promise.withResolvers<undefined>();
+    const resume = Promise.withResolvers<undefined>();
+    const started = vi.spyOn(delayedMetrics, 'started');
+    onTestFinished(() => {
+      started.mockRestore();
+    });
+    @DelayedJob()
+    class UncountedCheckJob extends BaseDelayedJob<{ n: number }> {
+      override findSkipReason(): Promise<undefined> {
+        checked.resolve(undefined);
+        return resume.promise;
+      }
+
+      override run(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+
+    await delayedJobs.schedule(UncountedCheckJob, { delayMs: 0, data: { n: 1 } });
+    const round = delayedJobs.runDue();
+    try {
+      await checked.promise;
+      await delayedJobs.stop();
+      resume.resolve(undefined);
+      assert.equal((await round).ran, 0);
+      assert.equal(started.mock.calls.length, 0);
+      // The job left pending runs in the next round, and that try is counted once.
+      assert.equal((await delayedJobs.runDue()).ran, 1);
+      assert.deepEqual(
+        started.mock.calls.map((c) => c[0]),
+        [nameOf(UncountedCheckJob)],
+      );
+    } finally {
+      resume.resolve(undefined);
+      await round;
+    }
+  });
+
+  test('[delayed-t113] host drain returns within budget while a timed job ignores cancellation', async () => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const finish = Promise.withResolvers<undefined>();
+    @DelayedJob()
+    class IgnoringDrainJob extends BaseDelayedJob<{ n: number }> {
+      override run(ctx: DelayedJobContext<{ n: number }>): Promise<void> {
+        entered.resolve(ctx.signal);
+        return finish.promise;
+      }
+    }
+
+    await delayedJobs.schedule(IgnoringDrainJob, { delayMs: 0, data: { n: 1 } });
+    const host = new DelayedHost();
+    await host.start();
+    try {
+      const signal = await entered.promise;
+      const stopping = host.stop({
+        stage: 'drain',
+        signal: new AbortController().signal,
+        timeoutMs: 20,
+      });
+      const exceeded = await timeLimits.outlasts(stopping, 200);
+      finish.resolve(undefined);
+      await stopping;
+      assert.equal(signal.aborted, true);
+      assert.equal(exceeded, false);
+    } finally {
+      finish.resolve(undefined);
+      await backgroundWork.settle();
+      await host.stop();
+    }
+  });
+
+  test('[delayed-t116] a later claim error keeps the round pending until active work settles', async () => {
+    delayedJobs.$testReset();
+    const store = memoryDelayedStore();
+    delayedJobs.use(store);
+    setSettings({ batchSize: 3, concurrency: 2 });
+    const finish = Promise.withResolvers<undefined>();
+    const rejectedClaim = Promise.withResolvers<undefined>();
+    const failure = new Error('claim failed');
+    const claim = store.claimDue.bind(store);
+    const claims = vi
+      .spyOn(store, 'claimDue')
+      .mockImplementationOnce(claim)
+      .mockImplementationOnce(() => {
+        rejectedClaim.resolve(undefined);
+        return Promise.reject(failure);
+      });
+    const run = vi
+      .spyOn(GreetJob.prototype, 'run')
+      .mockImplementation((ctx) => (ctx.data.name === 'slow' ? finish.promise : Promise.resolve()));
+    const slow = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'slow' } });
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'fast' } });
+    const round = delayedJobs.runDue();
+    const rejection = assert.rejects(round, (error: unknown) => error === failure);
+    try {
+      await rejectedClaim.promise;
+      const stillRunning = await timeLimits.outlasts(round, 10);
+      finish.resolve(undefined);
+      await rejection;
+      assert.equal(stillRunning, true);
+      assert.equal(await store.find(slow.id), undefined);
+    } finally {
+      finish.resolve(undefined);
+      await rejection;
+      claims.mockRestore();
+      run.mockRestore();
+    }
   });
 
   test('[delayed-t102] a cancel never stops a running job; its signal is aborted when the pod loses the claim or stops', async () => {

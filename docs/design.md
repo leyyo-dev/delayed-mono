@@ -77,6 +77,9 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   the first pod still ran them when their turn came, with no error and no log. Now a round claims
   only as many jobs as it has free workers and claims again as they free up (up to `batchSize`), so
   every claimed job starts at once and its claim is held from the start.
+- A refill claim error stops the round from claiming new work. It waits for active jobs
+  before reporting the failure. If the Records adapter fails to count a returned batch, it
+  tries to restore the previous attempt counts and release the claims still owned by that batch.
 - **A fenced claim.** Every claim has a token of its own, `{pod}/{uuid}` in `claimedBy`, so a
   second claim of the same job (another pod, or another round of the same pod) has another token.
   Right before `run` the runner holds the claim again (`extend`), which succeeds only for that
@@ -109,13 +112,20 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   (added by `DelayedHost` at bootstrap, removed at shutdown) calls `delayedJobs.tick({ deadline })`
   at every tick of the platform's cron, from the start until the drain, and the precision is its
   period (a minute). With `isTimed: true` the round does nothing, so a pod's timer and a tick never
-  both run rounds. The tick's claims use the time the round runs, not the tick's planned time.
+  both run rounds. The tick's claims use the time the round runs. An expired deadline prevents
+  new claims and handler starts. Work already started can finish and count in the tick result.
   Below a second, use a queue.
 - **The stop** (common-1549): the wait between rounds is `backgroundWork.retryLater` and the round
   is deferred work, so `lifecycle.stop()` waits for its last writes before the shutdown hooks close
-  the store. The claim renew of a running job stays a plain `setInterval`: it lives only while the
-  job runs, which the round awaits, and on an isolate a loop of `backgroundWork.every` would run
-  only at the next tick, so the claim would end under a job run by a platform cron.
+  the store. Lease renewal uses a plain `setInterval` with at most one renewal in flight.
+  The timer stops when the job ends or its signal is aborted. An already-submitted renewal may
+  still settle. A plain timer also renews jobs run under a platform cron on an isolate.
+- A round whose claim or first lease extension returns during drain skips the handler. Memory
+  and Records stores release still-owned unstarted claims and restore the previous attempt count.
+  A custom store without this operation leaves those claims to expire.
+- A precondition that returns after the job signal is aborted does not start the handler.
+  The host bounds its wait for timed rounds using a share of the actual drain budget.
+  An already-running handler can finish, and its final write still requires claim ownership.
 - **Where the work goes.** By default the runner calls `run` in its pod, with a concurrency limit;
   a job may be handed to a queue of leyyo/queue-mono instead when it is due (todo).
 - **Metrics**: `delayed_jobs_lag_seconds` (now minus `runAt` at the start), `delayed_jobs_total`

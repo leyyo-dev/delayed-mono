@@ -107,6 +107,14 @@ class MemoryDelayedStore implements DelayedStore {
     return Promise.resolve(true);
   }
 
+  releaseUnstarted(id: string, owner: string): Promise<void> {
+    const stored = this._jobs.get(id);
+    if (stored?.claimedBy === owner) {
+      this._jobs.set(id, { ...this._unclaimed(stored), attempt: Math.max(0, stored.attempt - 1) });
+    }
+    return Promise.resolve();
+  }
+
   retry(id: string, owner: string, runAt: Date, failed: FailedTry): Promise<void> {
     const stored = this._jobs.get(id);
     if (stored?.claimedBy === owner) {

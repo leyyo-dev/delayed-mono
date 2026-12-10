@@ -234,6 +234,26 @@ export function delayedStoreSuite(name: string, create: () => Promise<DelayedSto
       assert.equal(third?.attempt, 3);
     });
 
+    test('[delayed-t111] release of an unstarted claim preserves the previous failure and schedule', async () => {
+      const store = await create();
+      if (store.releaseUnstarted === undefined) {
+        return;
+      }
+      await store.add(recordOf('a', 0), 'keep', T0);
+      await store.claimDue({ now: T0, limit: 1, owner: 'first', until: at(60) });
+      await store.retry('a', 'first', at(30), { attempt: 1, lastError: error });
+      await store.claimDue({ now: at(30), limit: 1, owner: 'next', until: at(90) });
+      await store.releaseUnstarted('a', 'first');
+      assert.equal((await store.find('a'))?.claimedBy, 'next');
+      await store.releaseUnstarted('a', 'next');
+      const released = await store.find('a');
+      assert.ok(released);
+      assert.equal(released.claimedBy, undefined);
+      assert.equal(released.attempt, 1);
+      assert.equal(released.runAt, at(30).toISOString());
+      assert.deepEqual(released.lastError, error);
+    });
+
     test('[delayed-t80] only the token of the current claim holds it longer or writes its end, and only before it ended', async () => {
       const store = await create();
       await store.add(recordOf('a', 0), 'keep', T0);
