@@ -1007,7 +1007,7 @@ class DelayedJobsImpl implements DelayedJobs {
           store: entry.name,
           environment,
           hint: 'A memory store loses its jobs when the pod dies and runs them in that pod only, so it runs outside development and test only with a stated reason.',
-          fix: `Attach a store (DelayedRecords.create('${entry.name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records), or state why memory is fine: delayedJobs.attachMemory('${entry.name}', { memory: { reason: '...' } }) or DELAYED_MEMORY_REASON.`,
+          fix: `For an application that runs one pod, state why memory is fine; one line is enough:\nDELAYED_MEMORY_REASON='one pod'\n(or delayedJobs.attachMemory('${entry.name}', { memory: { reason: 'one pod' } })). With several pods, attach a shared store: DelayedRecords.create('${entry.name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records.`,
         },
       );
     }

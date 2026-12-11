@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24 (2026-12-11)
+
+memory refusal: the fix leads with the one-line reason for a single-pod application, the shared store second (common-1872)
+
 ## 0.1.23 (2026-12-11)
 
 delayed: stores on the store convention
