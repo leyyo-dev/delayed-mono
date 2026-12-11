@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.25 (2026-12-11)
+
+delayed: jobs run in the delayed call kind, apart from a broker's event (common-1760)
+
 ## 0.1.24 (2026-12-11)
 
 memory refusal: the fix leads with the one-line reason for a single-pod application, the shared store second (common-1872)

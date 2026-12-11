@@ -63,7 +63,7 @@ if (!stereotypes.has('delayed-job')) {
 export const delayedJobDef = builtin(FQN.of('DelayedJob'), () =>
   defineHost<DelayedJobOptions | undefined>({
     fqn: FQN.of('DelayedJob'),
-    context: 'event',
+    context: 'delayed',
     stereotype: 'delayed-job',
     validate: (options) => {
       const maxAttempts = options?.maxAttempts;
@@ -81,12 +81,12 @@ export const delayedJobDef = builtin(FQN.of('DelayedJob'), () =>
 
 /** The endpoint of a job's work: `run` of `BaseDelayedJob`. */
 const runDef = builtin(FQN.of('Run'), () =>
-  defineEndpoint({ fqn: FQN.of('Run'), context: 'event' }),
+  defineEndpoint({ fqn: FQN.of('Run'), context: 'delayed' }),
 );
 
 /** The endpoint of a job's check before its work: `findSkipReason` of `BaseDelayedJob`. */
 const checkDef = builtin(FQN.of('Check'), () =>
-  defineEndpoint({ fqn: FQN.of('Check'), context: 'event' }),
+  defineEndpoint({ fqn: FQN.of('Check'), context: 'delayed' }),
 );
 
 /**

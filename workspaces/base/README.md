@@ -100,7 +100,7 @@ export class InvoiceReminderJob extends BaseDelayedJob<{ invoiceId: string }> {
 }
 ```
 
-A job is known by its class's FQN and runs in an `event` context (`messaging.system` is
+A job is known by its class's FQN and runs in a `delayed` context, apart from a broker's `event` (`messaging.system` is
 `delayed`, `destination` the job, `messageId` the job id).
 
 ## Scheduling
