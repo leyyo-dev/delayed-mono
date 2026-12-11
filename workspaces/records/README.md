@@ -48,10 +48,10 @@ npm install @leyyo/delayed @leyyo/delayed-records @leyyo/record
 ```
 
 ```ts
-import { delayedJobs } from '@leyyo/delayed';
-import { recordsDelayedStore } from '@leyyo/delayed-records';
+import { DelayedRecords } from '@leyyo/delayed-records';
 
-delayedJobs.use(recordsDelayedStore({ store: 'main' })); // the record store, by name
+// The store `main` of delayedJobs, on the record store `main` (by name).
+DelayedRecords.create().configure({ store: 'main' }).attach();
 ```
 
 The record store needs the clock and `claimDue` of the record layer (every store but ClickHouse);
@@ -137,7 +137,7 @@ Deploy with plain `leyyo run core.schema` (a deploy Job or an init container): i
 - **In staging and production** `open()` checks that they and their indexes exist and stops the
   start with the developer error `leyyo.record.missing-collection` until the schema step
   has run, instead of failing at the first claim.
-- `recordsDelayedStore({ shouldCreateCollections: true })` runs `applySchema()` at every `open`,
+- `configure({ store, shouldCreateCollections: true })` runs `applySchema()` at every `open`,
   before the check, in any environment.
 
 Pods that start together may all create them: on PostgreSQL the second `CREATE TABLE IF NOT
@@ -165,7 +165,7 @@ moves them once, with a script that reads the old rows and adds each job to the 
    keeps its identity and a second run of the script adds nothing twice:
 
    ```ts
-   const store = recordsDelayedStore({ store: 'main' });
+   const store = DelayedRecords.create().configure({ store: 'main' }).attach();
    await store.open();
    const now = await store.now();
    // `sql.query`: the driver the service has, giving rows as objects.

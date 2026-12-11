@@ -32,8 +32,15 @@ later event of its record, and every round of the relay would scan the waiting i
 | `workspaces/records` | `@leyyo/delayed-records` | the store on the system records of `@leyyo/record` (section 11)                       |
 | `workspaces/entity`  | `@leyyo/delayed-entity`  | jobs tied to records of `@leyyo/entity` (section 5)                                   |
 
-The store follows scheduler-mono: the application names the record store the records live in,
-`recordsDelayedStore({ store: 'billing' })`. No Redis store: a lost job is a job that never runs,
+The store follows the store convention of leyyo/common-mono (`docs/stores.md`, decided by the user
+on 2026-12-07): the setup `DelayedRecords.create(name?).configure({ store: 'billing' }).attach()`
+names the record store the records live in and hands the store to
+`delayedJobs.attach(name, store)`; the runner reads `main` (`delayedJobs.getStore()`). Without an
+attached `main` a memory store is made at the first use: with the developer warning
+`leyyo.delayed.memory` in `development` and `test`, refused elsewhere
+(`leyyo.delayed.memory-refused`) unless a reason is given (`memory: { reason }` of `attachMemory`,
+`DELAYED_MEMORY_REASON`). `delayedJobs.use(...)` and the export `recordsDelayedStore` were
+removed in the same change (delayed-107). No Redis store: a lost job is a job that never runs,
 and a lost tie is a job that runs although its record is gone.
 
 ## 3. A job
@@ -45,7 +52,7 @@ class InvoiceReminderJob extends BaseDelayedJob<{ invoiceId: string }> {
   override async findSkipReason(ctx: DelayedJobContext<{ invoiceId: string }>) { ... }
 }
 
-delayedJobs.use(recordsDelayedStore({ store: 'main' })); // once, before the start
+DelayedRecords.create().configure({ store: 'main' }).attach(); // once, before the start
 const { id } = await delayedJobs.schedule(InvoiceReminderJob, {
   runAt: '2026-11-26T09:00:00Z', // or delayMs; one of them
   data: { invoiceId },

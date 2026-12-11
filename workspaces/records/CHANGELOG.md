@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.9 (2026-12-11)
+
+delayed: stores on the store convention
+
 ## 2.0.8 (2026-12-10)
 
 Delayed: bounded renewals and drain, partial claims restored, a job counted as started only when run

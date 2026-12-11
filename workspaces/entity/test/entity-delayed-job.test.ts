@@ -9,7 +9,6 @@ import {
   type DelayedJobContext,
   type DelayedJobFinished,
 } from '@leyyo/delayed';
-import { memoryDelayedStore } from '@leyyo/delayed/testing';
 import {
   EntityDelayedJob,
   entityJobIsolation,
@@ -114,7 +113,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  delayedJobs.use(memoryDelayedStore());
+  delayedJobs.attachMemory();
   delayedJobs.hook({ finished: (e) => void finished.push(e) });
 });
 

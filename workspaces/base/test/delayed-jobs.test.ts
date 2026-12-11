@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
+import type { DeveloperError } from '@leyyo/core';
 import {
   backgroundWork,
   BadRequestError,
   ConflictError,
   config,
   settings,
-  DeveloperError,
   type HookCall,
   Injectable,
   OnVerify,
@@ -105,7 +105,7 @@ const finished: DelayedJobFinished[] = [];
 const later = (ms: number): Date => new Date(Date.now() + ms);
 
 beforeEach(() => {
-  delayedJobs.use(memoryDelayedStore());
+  delayedJobs.attachMemory();
   delayedJobs.hook({ finished: (e) => void finished.push(e) });
 });
 
@@ -268,7 +268,7 @@ describe('delayed jobs', () => {
   test('[delayed-t29] refuses to move or cancel a job while it runs', async () => {
     const store = memoryDelayedStore();
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     const scheduled = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' } });
     // Claimed by another pod: running until its claim ends.
     await store.claimDue({ now: later(1000), limit: 1, owner: 'other', until: later(HOUR) });
@@ -283,25 +283,35 @@ describe('delayed jobs', () => {
     );
     assert.equal((error as DeveloperError).code, 'leyyo.delayed.not-a-job');
     delayedJobs.$testReset();
-    const noStore = await testTool.rejectionOf(
-      delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' } }),
-    );
-    assert.equal((noStore as DeveloperError).code, 'leyyo.delayed.no-store');
+    // Without an attached store, a test makes the memory `main` at the first use.
+    assert.equal(delayedJobs.isConfigured, false);
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' } });
+    assert.equal(delayedJobs.isConfigured, true);
+    testMatch.same(delayedJobs.names, ['main']);
   });
 
-  test('[delayed-t31] takes one store only', () => {
+  test('[delayed-t31] takes a name once, in kebab-case, and knows only the names attached', () => {
     assert.throws(
-      () => {
-        delayedJobs.use(memoryDelayedStore());
-      },
-      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.delayed.store-set',
+      () => delayedJobs.attachMemory(),
+      testMatch.error({ code: 'leyyo.delayed.name-taken' }),
     );
+    assert.throws(
+      () => delayedJobs.attach('Billing Jobs', memoryDelayedStore()),
+      testMatch.error({ code: 'leyyo.delayed.invalid-name' }),
+    );
+    assert.throws(
+      () => delayedJobs.getStore('billing'),
+      testMatch.error({ code: 'leyyo.delayed.unknown' }),
+    );
+    const billing = delayedJobs.attach('billing', memoryDelayedStore());
+    assert.equal(delayedJobs.getStore('billing'), billing);
+    assert.equal(delayedJobs.findStore('other'), undefined);
   });
 
   test('[delayed-t32] parks a job of a class this process does not know', async () => {
     const store = memoryDelayedStore();
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     await store.add(
       {
         id: 'old',
@@ -329,10 +339,37 @@ describe('delayed jobs', () => {
     assert.deepEqual(ran, ['timed']);
   });
 
-  test('[delayed-t34] refuses to start without a store while job classes exist', async () => {
+  test('[delayed-t34] starts on a memory main when job classes exist without a store', async () => {
     delayedJobs.$testReset();
-    const error = await testTool.rejectionOf(delayedJobs.start());
-    assert.equal((error as DeveloperError).code, 'leyyo.delayed.no-store');
+    await delayedJobs.start();
+    assert.equal(delayedJobs.isConfigured, true);
+    await delayedJobs.stop();
+  });
+
+  test('[delayed-t126] refuses a memory main outside development and test unless a reason is given', async () => {
+    onTestFinished(() => {
+      config.$testReset();
+    });
+    const startWith = async (values: Record<string, string>): Promise<void> => {
+      await delayedJobs.stop();
+      delayedJobs.$testReset();
+      config.$testReset();
+      config.load({ sources: [testTool.source(values, 'env')] });
+      await delayedJobs.start();
+    };
+    assert.equal(
+      await testTool.rejectionCodeOf(startWith({ DEPLOY_ENV: 'production' })),
+      'leyyo.delayed.memory-refused',
+    );
+    await startWith({ DEPLOY_ENV: 'production', DELAYED_MEMORY_REASON: 'a preview deploy' });
+    assert.equal(delayedJobs.isConfigured, true);
+    await delayedJobs.stop();
+    delayedJobs.$testReset();
+    delayedJobs.attachMemory('main', { memory: { reason: 'a demo' } });
+    config.$testReset();
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' }, 'env')] });
+    await delayedJobs.start();
+    await delayedJobs.stop();
   });
 
   test('[delayed-t60] lists parked jobs in the shape of every list and corrects a page out of range', async () => {
@@ -400,7 +437,7 @@ describe('delayed jobs', () => {
     delayedJobs.$testReset();
     const store = memoryDelayedStore();
     const claim = vi.spyOn(store, 'claimDue');
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'due' } });
     try {
       const total = await delayedJobs.tick({ at: later(1000), deadline: new Date(0) });
@@ -416,7 +453,7 @@ describe('delayed jobs', () => {
     async (stage) => {
       delayedJobs.$testReset();
       const store = memoryDelayedStore();
-      delayedJobs.use(store);
+      delayedJobs.attach('main', store);
       let now = Date.now();
       const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
       const advanceAfter = async <T>(work: Promise<T>): Promise<T> => {
@@ -725,7 +762,7 @@ describe('delayed jobs', () => {
     try {
       const store = memoryDelayedStore();
       delayedJobs.$testReset();
-      delayedJobs.use(store);
+      delayedJobs.attach('main', store);
       setSettings({ concurrency: 2, batchSize: 100, leaseMs: 1000 });
       const names = ['a', 'b', 'c', 'd', 'e', 'f'];
       for (const name of names) {
@@ -781,7 +818,7 @@ describe('delayed jobs', () => {
       },
     });
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     setSettings({ concurrency: 2, batchSize: 100 });
     const first = await delayedJobs.schedule(GreetJob, {
       runAt: later(-3000).toISOString(),
@@ -808,7 +845,7 @@ describe('delayed jobs', () => {
   test('[delayed-t83] a job whose tries ended their process is parked after its last try, not run again', async () => {
     const store = memoryDelayedStore();
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     const scheduled = await delayedJobs.schedule(CrashingJob, { delayMs: 0, data: { n: 1 } });
     // Three pods claimed it and died while it ran: nothing was written after their tries.
     for (let index = 1; index <= 3; index++) {
@@ -833,7 +870,7 @@ describe('delayed jobs', () => {
   test('[delayed-t101] a job of a pod that died waits until its claim ends, then another pod runs it', async () => {
     const store = memoryDelayedStore();
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     const scheduled = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'ada' } });
     // A pod claimed it and died while it ran: nothing was written after its claim.
     await store.claimDue({ now: later(1000), limit: 1, owner: 'dead', until: later(HOUR) });
@@ -863,7 +900,7 @@ describe('delayed jobs', () => {
       .mockImplementationOnce(extend)
       .mockReturnValueOnce(finishRenewal.promise);
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     setSettings({ leaseMs: 3000 });
     await delayedJobs.schedule(DrainingLeaseJob, { delayMs: 0, data: { n: 1 } });
 
@@ -893,7 +930,7 @@ describe('delayed jobs', () => {
     async (stage) => {
       delayedJobs.$testReset();
       const store = memoryDelayedStore();
-      delayedJobs.use(store);
+      delayedJobs.attach('main', store);
       const entered = Promise.withResolvers<undefined>();
       const resume = Promise.withResolvers<undefined>();
       const afterWrite = async <T>(write: Promise<T>): Promise<T> => {
@@ -1037,7 +1074,7 @@ describe('delayed jobs', () => {
   test('[delayed-t116] a later claim error keeps the round pending until active work settles', async () => {
     delayedJobs.$testReset();
     const store = memoryDelayedStore();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     setSettings({ batchSize: 3, concurrency: 2 });
     const finish = Promise.withResolvers<undefined>();
     const rejectedClaim = Promise.withResolvers<undefined>();
@@ -1092,7 +1129,7 @@ describe('delayed jobs', () => {
         isLost ? Promise.resolve(false) : inner.extend(...args),
     });
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     setSettings({ leaseMs: 30, intervalMs: 60_000 });
     const first = await delayedJobs.schedule(UntilAbortedJob, { delayMs: 0, data: { n: 1 } });
     const round = delayedJobs.runDue();
@@ -1176,13 +1213,13 @@ describe('the tenant of a job', () => {
     // A pod that never called useIsolation (a misconfigured worker) does not run them.
     const store = memoryDelayedStore();
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     const kept = await tenantOf.run({ tenant: 'shop-a' }, async () => {
       delayedJobs.useIsolation(isolation);
       return delayedJobs.schedule(TenantGreetJob, { delayMs: HOUR, data: { name: 'cy' } });
     });
     delayedJobs.$testReset();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     testMatch.like(await delayedJobs.runDue(later(2 * HOUR)), { ran: 0, parked: 1 });
     testMatch.same(ranAs, []);
     testMatch.like(await delayedJobs.find(kept.id), { lastError: { name: 'DeveloperError' } });

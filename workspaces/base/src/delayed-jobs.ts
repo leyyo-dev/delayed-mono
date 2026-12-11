@@ -7,6 +7,8 @@ import {
   logger,
   messaging,
   config,
+  deployment,
+  developerWarnings,
   schemaSteps,
   registry,
   settings,
@@ -24,6 +26,7 @@ import { DelayedJobLostError } from './delayed-job-lost.error.ts';
 import { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 import type { DelayedJobOutcome } from './delayed-job-outcome.ts';
 import { DelayedJobRunningError } from './delayed-job-running.error.ts';
+import { DelayedMemoryConfig } from './config/delayed-memory.config.ts';
 import { DelayedSchemaConfig } from './config/delayed-schema.config.ts';
 import { DelayedSettings } from './delayed.settings.ts';
 import type { ExistsPolicy } from './exists-policy.ts';
@@ -35,6 +38,19 @@ import { jobIds } from './job-ids.ts';
 import { jobIsolation, type DelayedIsolation } from './job-isolation.ts';
 import { delayedMetrics } from './metrics.ts';
 import type { DelayedJobError, DelayedJobRecord, DelayedStore } from './store.ts';
+import { memoryDelayedStore } from './testing/memory.ts';
+
+/** The name of the store `delayedJobs.getStore()` answers without a name; the runner reads it. */
+export const DELAYED_DEFAULT_NAME = 'main';
+
+/** How a store of delayed jobs is attached: the exception of a memory store. */
+export interface DelayedAttachOptions {
+  /**
+   * Lets a memory store run outside `development` and `test`, with the reason; it loses its jobs
+   * when the pod dies. `DELAYED_MEMORY_REASON` does the same for every memory store.
+   */
+  readonly memory?: { readonly reason: string };
+}
 
 /** A class of `@DelayedJob` with data `D`. */
 export type DelayedJobClass<D> = abstract new (...args: never[]) => BaseDelayedJob<D>;
@@ -72,10 +88,30 @@ export interface ParkedJobs {
 /** The delayed jobs of the process. */
 export interface DelayedJobs {
   /**
-   * The store the jobs wait in; the application gives it once, before the start.
-   * @throws {DeveloperError} `leyyo.delayed.store-set` for a second store, or after the start.
+   * Adds a store by name; the setups of the store packages call it
+   * (`DelayedRecords.create().configure({ store: 'main' }).attach()`). The jobs wait in `main`.
+   * @throws {DeveloperError} `leyyo.delayed.name-taken` for a name attached before;
+   * `leyyo.delayed.invalid-name` for a name that is not kebab-case.
    */
-  use(store: DelayedStore): void;
+  attach(name: string, store: DelayedStore, options?: DelayedAttachOptions): DelayedStore;
+  /**
+   * Adds a memory store (`main` by default): the jobs of one process, lost when it dies. Without
+   * an attached `main` one is made by itself when the jobs first need it; outside `development`
+   * and `test` it needs a reason (`memory: { reason }`, `DELAYED_MEMORY_REASON`).
+   */
+  attachMemory(name?: string, options?: DelayedAttachOptions): DelayedStore;
+  /**
+   * The store of a name (`main` by default). Without an attached `main`, a memory one is made for
+   * it.
+   * @throws {DeveloperError} `leyyo.delayed.unknown` for another name never attached;
+   * `leyyo.delayed.memory-refused` when the memory `main` is made after the start outside
+   * `development` and `test` without a reason.
+   */
+  getStore(name?: string): DelayedStore;
+  /** The store of a name, or `undefined`; makes none. */
+  findStore(name?: string): DelayedStore | undefined;
+  /** The names of the attached stores. */
+  readonly names: readonly string[];
   /**
    * Attaches how the isolation (the tenant) of a call is read and given back
    * (`entityJobIsolation` of `@leyyo/delayed-entity`): `schedule` keeps the isolation values of
@@ -92,7 +128,7 @@ export interface DelayedJobs {
   /**
    * Schedules a job to run once at a time.
    * @throws {InvalidRunAtError} for a time that is not ISO 8601 with a zone.
-   * @throws {DeveloperError} `leyyo.delayed.no-store`, `leyyo.delayed.not-a-job`,
+   * @throws {DeveloperError} `leyyo.delayed.memory-refused`, `leyyo.delayed.not-a-job`,
    * `leyyo.delayed.invalid-time` (both or none of `runAt` and `delayMs`, a wrong `delayMs`),
    * `leyyo.delayed.invalid-key`.
    */
@@ -153,9 +189,9 @@ export interface DelayedJobs {
   applySchema(): Promise<void>;
   /** Stops the timer, aborts the running jobs, and waits up to the supplied budget if given. */
   stop(timeoutMs?: number): Promise<void>;
-  /** Whether a store was given. */
+  /** Whether a `main` store is attached (a memory one too). */
   readonly isConfigured: boolean;
-  /** Only for tests: forgets the store, the hooks and the jobs, and stops the timer. */
+  /** Only for tests: forgets the stores, the hooks and the jobs, and stops the timer. */
   $testReset(): void;
 }
 
@@ -208,8 +244,20 @@ const emptyRound = (): Record<DelayedJobOutcome, number> => ({
   cancelled: 0,
 });
 
+/** An attached store and how it was attached. */
+interface DelayedEntry {
+  readonly name: string;
+  readonly store: DelayedStore;
+  readonly options: DelayedAttachOptions;
+  readonly isMemory: boolean;
+}
+
+const NAME = /^[a-z][a-z0-9-]{0,62}$/;
+
 class DelayedJobsImpl implements DelayedJobs {
-  private _store: DelayedStore | undefined;
+  private readonly _stores = new Map<string, DelayedEntry>();
+  /** Set by the first `start`: a memory store made since is checked when it is made. */
+  private _isOpened = false;
   private _isOpen = false;
   private _isStarted = false;
   private _isStartupComplete: (() => boolean) | undefined;
@@ -226,23 +274,38 @@ class DelayedJobsImpl implements DelayedJobs {
       : `${systemInfo.instance}:${String(systemInfo.pid)}`;
 
   get isConfigured(): boolean {
-    return this._store !== undefined;
+    return this._stores.has(DELAYED_DEFAULT_NAME);
   }
 
-  use(store: DelayedStore): void {
-    if (this._store !== undefined || this._isStarted) {
-      throw new DeveloperError(
-        'leyyo.delayed.store-set',
-        'The store of delayed jobs is set already',
-        {
-          store: store.name,
-          current: this._store?.name,
-          hint: 'Delayed jobs wait in one store per process, given once before the application starts.',
-          fix: 'Call delayedJobs.use(store) once, in the setup of the application.',
-        },
-      );
+  get names(): readonly string[] {
+    return [...this._stores.keys()];
+  }
+
+  attach(name: string, store: DelayedStore, options: DelayedAttachOptions = {}): DelayedStore {
+    return this._add(name, store, options, false).store;
+  }
+
+  attachMemory(name = DELAYED_DEFAULT_NAME, options: DelayedAttachOptions = {}): DelayedStore {
+    return this._add(name, memoryDelayedStore(), options, true).store;
+  }
+
+  getStore(name = DELAYED_DEFAULT_NAME): DelayedStore {
+    const found = this._stores.get(name);
+    if (found !== undefined) {
+      return found.store;
     }
-    this._store = store;
+    if (name !== DELAYED_DEFAULT_NAME) {
+      throw new DeveloperError('leyyo.delayed.unknown', `No store of delayed jobs named ${name}`, {
+        name,
+        known: this.names,
+        fix: `Attach it at start, e.g. DelayedRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records.`,
+      });
+    }
+    return this.attachMemory(name);
+  }
+
+  findStore(name = DELAYED_DEFAULT_NAME): DelayedStore | undefined {
+    return this._stores.get(name)?.store;
   }
 
   hook(hook: DelayedJobHook | HookTransport): void {
@@ -448,22 +511,32 @@ class DelayedJobsImpl implements DelayedJobs {
     if (this._isStarted) {
       return;
     }
-    if (this._store === undefined) {
-      if (registry.classesBy(delayedJobDef).length > 0) {
-        throw this._noStore();
+    this._isOpened = true;
+    let entry = this._stores.get(DELAYED_DEFAULT_NAME);
+    if (entry === undefined) {
+      if (registry.classesBy(delayedJobDef).length === 0) {
+        return;
       }
+      // Jobs without an attached store: a memory `main`, checked when it is made.
+      this.attachMemory();
+      entry = this._stores.get(DELAYED_DEFAULT_NAME);
+    } else if (entry.isMemory) {
+      this._checkMemory(entry);
+    }
+    if (entry === undefined) {
       return;
     }
+    const store = entry.store;
     const signal = this._rounds.signal;
     for (const cls of registry.classesBy(delayedJobDef)) {
       jobCatalog.know(cls);
     }
     // Only a store with a schema of its own asks the config, so a store of a test needs none.
     if (
-      this._store.applySchema !== undefined &&
+      store.applySchema !== undefined &&
       schemaSteps.isOnStart(config.get(DelayedSchemaConfig).onStart)
     ) {
-      await this._store.applySchema();
+      await store.applySchema();
     }
     await this._open();
     options.signal?.throwIfAborted();
@@ -473,18 +546,24 @@ class DelayedJobsImpl implements DelayedJobs {
     this._isStarted = true;
     this._isStartupComplete = options.isStartupComplete;
     const isTimed = settings.get(DelayedSettings).isTimed;
-    log.info('started', { store: this._store.name, jobs: jobCatalog.ids, isTimed });
+    log.info('started', { store: store.name, jobs: jobCatalog.ids, isTimed });
     if (isTimed) {
       this._next(0);
     }
   }
 
   async planSchema(): Promise<readonly string[]> {
-    return (await this._store?.planSchema?.()) ?? [];
+    const lines: string[] = [];
+    for (const store of this._durableStores()) {
+      lines.push(...((await store.planSchema?.()) ?? []));
+    }
+    return lines;
   }
 
   async applySchema(): Promise<void> {
-    await this._store?.applySchema?.();
+    for (const store of this._durableStores()) {
+      await store.applySchema?.();
+    }
   }
 
   async stop(timeoutMs?: number): Promise<void> {
@@ -516,7 +595,8 @@ class DelayedJobsImpl implements DelayedJobs {
     this._rounds = new AbortController();
     this._cancelNext?.();
     this._cancelNext = undefined;
-    this._store = undefined;
+    this._stores.clear();
+    this._isOpened = false;
     this._isOpen = false;
     this._isStarted = false;
     this._isStartupComplete = undefined;
@@ -850,12 +930,9 @@ class DelayedJobsImpl implements DelayedJobs {
     return store.now === undefined ? new Date() : store.now();
   }
 
-  /** The store, opened once. */
+  /** The store `main` (a memory one when none is attached), opened once. */
   private async _open(): Promise<DelayedStore> {
-    const store = this._store;
-    if (store === undefined) {
-      throw this._noStore();
-    }
+    const store = this.getStore();
     if (!this._isOpen) {
       await store.open();
       this._isOpen = true;
@@ -871,11 +948,78 @@ class DelayedJobsImpl implements DelayedJobs {
     return { name: typeof e, message: String(e) };
   }
 
-  private _noStore(): DeveloperError {
-    return new DeveloperError('leyyo.delayed.no-store', 'Delayed jobs have no store', {
-      hint: 'Delayed jobs wait in a store the application attaches, so they survive restarts and run once across pods.',
-      fix: "import { recordsDelayedStore } from '@leyyo/delayed-records';\ndelayedJobs.use(recordsDelayedStore({ store: 'main' }));\nIn a test: delayedJobs.use(memoryDelayedStore()) of @leyyo/delayed/testing.",
-    });
+  private _add(
+    name: string,
+    store: DelayedStore,
+    options: DelayedAttachOptions,
+    isMemory: boolean,
+  ): DelayedEntry {
+    if (!NAME.test(name)) {
+      throw new DeveloperError(
+        'leyyo.delayed.invalid-name',
+        `The store name ${name} of delayed jobs is not kebab-case`,
+        { name, fix: "Name it in lowercase kebab-case, e.g. 'main'." },
+      );
+    }
+    if (this._stores.has(name)) {
+      throw new DeveloperError(
+        'leyyo.delayed.name-taken',
+        `The store ${name} of delayed jobs is attached already`,
+        {
+          name,
+          store: store.name,
+          current: this._stores.get(name)?.store.name,
+          fix: 'Attach each store once, with a name of its own, in the setup of the application.',
+        },
+      );
+    }
+    const entry: DelayedEntry = { name, store, options, isMemory };
+    if (this._isOpened && isMemory) {
+      // Made after the start (a memory `main` made by its first use): checked here, so a refused
+      // one fails the call that made it and never keeps a job.
+      this._checkMemory(entry);
+    }
+    this._stores.set(name, entry);
+    return entry;
+  }
+
+  /** A warning in `development` and `test`, a reason everywhere else. */
+  private _checkMemory(entry: DelayedEntry): void {
+    const environment = deployment.environment;
+    if (environment === 'development' || environment === 'test') {
+      developerWarnings.warn(
+        'leyyo.delayed.memory',
+        `The store ${entry.name} of delayed jobs keeps its jobs in memory`,
+        {
+          store: entry.name,
+          hint: 'A memory store runs the jobs of this pod only and loses them when it dies; outside development and test it needs a reason.',
+          fix: `Attach a store: DelayedRecords.create('${entry.name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records.`,
+        },
+      );
+      return;
+    }
+    const reason = entry.options.memory?.reason ?? config.get(DelayedMemoryConfig).reason;
+    if (reason === undefined || reason.trim() === '') {
+      throw new DeveloperError(
+        'leyyo.delayed.memory-refused',
+        `The store ${entry.name} of delayed jobs would keep its jobs in memory in ${environment}`,
+        {
+          store: entry.name,
+          environment,
+          hint: 'A memory store loses its jobs when the pod dies and runs them in that pod only, so it runs outside development and test only with a stated reason.',
+          fix: `Attach a store (DelayedRecords.create('${entry.name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records), or state why memory is fine: delayedJobs.attachMemory('${entry.name}', { memory: { reason: '...' } }) or DELAYED_MEMORY_REASON.`,
+        },
+      );
+    }
+    developerWarnings.warn(
+      'leyyo.delayed.memory.exception',
+      `The store ${entry.name} of delayed jobs keeps its jobs in memory in ${environment}`,
+      { store: entry.name, environment, reason },
+    );
+  }
+
+  private _durableStores(): DelayedStore[] {
+    return [...this._stores.values()].filter((i) => !i.isMemory).map((i) => i.store);
   }
 }
 

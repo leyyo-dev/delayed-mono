@@ -16,6 +16,8 @@
   "leyyo.delayed.DelayedJobOutcome#ran": "2.0.0",
   "leyyo.delayed.DelayedJobOutcome#skipped": "2.0.0",
   "leyyo.delayed.DelayedJobRunningError": "2.0.0",
+  "leyyo.delayed.DelayedMemoryConfig": "2.0.0",
+  "leyyo.delayed.DelayedMemoryConfig.reason": "2.0.0",
   "leyyo.delayed.DelayedSchemaConfig": "2.0.0",
   "leyyo.delayed.DelayedSchemaConfig.onStart": "2.0.0",
   "leyyo.delayed.DelayedSettings": "2.0.0",

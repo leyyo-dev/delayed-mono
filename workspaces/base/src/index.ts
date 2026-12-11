@@ -8,7 +8,9 @@ export { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 export { DelayedJobOutcomeItems, type DelayedJobOutcome } from './delayed-job-outcome.ts';
 export { DelayedJobRunningError } from './delayed-job-running.error.ts';
 export {
+  DELAYED_DEFAULT_NAME,
   delayedJobs,
+  type DelayedAttachOptions,
   type DelayedJobClass,
   type DelayedJobs,
   type DueRound,
@@ -16,6 +18,7 @@ export {
   type ScheduledJob,
   type ScheduleInput,
 } from './delayed-jobs.ts';
+export { DelayedMemoryConfig } from './config/delayed-memory.config.ts';
 export { DelayedSchemaConfig } from './config/delayed-schema.config.ts';
 export { DelayedSettings } from './delayed.settings.ts';
 export type { DelayedTime } from './input-tool.ts';

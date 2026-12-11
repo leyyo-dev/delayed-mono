@@ -27,7 +27,7 @@ afterEach(async () => {
 describe('the schema step delayed', () => {
   test('[delayed-t64] is a step of core.schema that plans and applies the schema of the store', async () => {
     const store = storeWithSchema();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     const step = schemaSteps.list().find((i) => i.name === 'delayed');
     assert.ok(step);
     assert.deepEqual(await step.plan(), ['table delayed_jobs']);
@@ -42,7 +42,7 @@ describe('the schema step delayed', () => {
       config.$testReset();
       config.load({ sources: [testTool.source(values, 'env')] });
       const store = storeWithSchema();
-      delayedJobs.use(store);
+      delayedJobs.attach('main', store);
       await delayedJobs.start();
       return store.applied;
     };

@@ -23,7 +23,7 @@ import {
 /** The namespace of the collections: the tables are `{prefix}delayed_jobs` and `_job_refs`. */
 export const DELAYED_RECORDS_NAMESPACE = 'delayed';
 
-/** Options of `recordsDelayedStore`. */
+/** Options of the records store of delayed jobs (`DelayedRecords` takes them too). */
 export interface RecordsDelayedStoreOptions {
   /** The record store the records live in, by name; `main` when left out. */
   readonly store?: string;
@@ -559,8 +559,8 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
 }
 
 /**
- * A new store of delayed jobs on the system records of a record store:
- * `delayedJobs.use(recordsDelayedStore({ store: 'main' }))`.
+ * A new store of delayed jobs on the system records of a record store; `DelayedRecords` makes it
+ * (`DelayedRecords.create().configure({ store: 'main' }).attach()`), tests make it directly.
  * @throws {DeveloperError} `leyyo.record.invalid-name` for a configured table prefix that
  * makes a name too long (at the first use).
  */

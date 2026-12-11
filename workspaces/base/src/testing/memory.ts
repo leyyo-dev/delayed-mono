@@ -189,8 +189,8 @@ class MemoryDelayedStore implements DelayedStore {
 }
 
 /**
- * A new memory store for a test: `delayedJobs.use(memoryDelayedStore())`. Each call gives a store
- * of its own.
+ * A new memory store, for a store suite or a wrapper in a test; `delayedJobs.attachMemory()` attaches
+ * one. Each call gives a store of its own.
  */
 export function memoryDelayedStore(): DelayedStore {
   return new MemoryDelayedStore();

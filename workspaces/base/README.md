@@ -36,10 +36,16 @@ Short waits (a retry backoff, a debounce) belong to `@leyyo/queue`; jobs on a pa
 
 ```ts
 import { delayedJobs } from '@leyyo/delayed';
-import { recordsDelayedStore } from '@leyyo/delayed-records';
+import { DelayedRecords } from '@leyyo/delayed-records';
 
-delayedJobs.use(recordsDelayedStore({ store: 'main' })); // once, before the application starts
+DelayedRecords.create().configure({ store: 'main' }).attach(); // once, before the application starts
 ```
+
+The jobs wait in the store `main` (`delayedJobs.getStore()`); `delayedJobs.attach(name, store)` is what
+the setups call. Without an attached `main`, a memory store is made when the jobs first need it:
+in `development` and `test` with the developer warning `leyyo.delayed.memory`, elsewhere refused
+(`leyyo.delayed.memory-refused`) unless a reason is given (`delayedJobs.attachMemory('main',
+{ memory: { reason } })` or `DELAYED_MEMORY_REASON`).
 
 `@leyyo/delayed-records` keeps the jobs in the system records of a record store
 (`@leyyo/record`), so they run on every database the record stores run on (PostgreSQL,
@@ -51,8 +57,8 @@ aborts the running jobs' `ctx.signal` and waits for them within the drain hook's
 the default force exit of the shutdown) less a tenth of it, at most 1 s, so the hook ends in time; a
 direct `stop()`, or a budget of `0`, waits with no time limit (delayed-t119 to delayed-t121). A job
 that did not end is claimed again after its claim ends. Without a
-store and without a job class nothing starts; a job class without a store stops the start
-(`leyyo.delayed.no-store`). The rounds of the runner's timer are deferred work of
+store and without a job class nothing starts; a job class without a store runs on a memory `main`
+(see above). The rounds of the runner's timer are deferred work of
 `backgroundWork` (`@leyyo/core`), so the stop of the application waits for a round's last writes
 (at most a hook's time) before the shutdown hooks close the store. The renew of a running job's
 claim stays a timer of its own: it lives only while the job runs, and must keep renewing inside
@@ -266,8 +272,8 @@ delayedJobs.hook({ finished: (e) => audit.write(e) }); // every try: ran, skippe
 | `InvalidRunAtError`       | 400    | a `runAt` that is not ISO 8601 with a zone                                                         |
 | `DelayedJobLostError`     | 500    | kept as `lastError` of a job parked because its tries ended without a result (the process stopped) |
 
-Developer errors: `leyyo.delayed.no-store`, `store-set`, `not-a-job`, `duplicate-job`,
-`invalid-job`, `invalid-time`, `invalid-key`, `run-not-written`.
+Developer errors: `leyyo.delayed.name-taken`, `invalid-name`, `unknown`, `memory-refused`,
+`not-a-job`, `duplicate-job`, `invalid-job`, `invalid-time`, `invalid-key`, `run-not-written`.
 
 ## Testing
 
@@ -276,11 +282,11 @@ import { delayedJobs } from '@leyyo/delayed';
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
 import { delayedStoreSuite } from '@leyyo/delayed-testing'; // loads Vitest
 
-delayedJobs.use(memoryDelayedStore());
+delayedJobs.attachMemory(); // or leave it out: a test makes the memory `main` by itself
 await delayedJobs.schedule(InvoiceReminderJob, { delayMs: 3_600_000, data: { invoiceId: 'i1' } });
 await delayedJobs.runDue(new Date(Date.now() + 3_600_001)); // no waiting for the time
 
-delayedStoreSuite('records', () => openedStore()); // the tests every store passes
+delayedStoreSuite('memory', () => Promise.resolve(memoryDelayedStore())); // the tests every store passes
 ```
 
 The memory store keeps one process's jobs and loses them on restart; it is for tests only.

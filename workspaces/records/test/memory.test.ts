@@ -13,12 +13,13 @@ import {
 } from '@leyyo/delayed';
 import { delayedStoreSuite } from '@leyyo/delayed-testing';
 import {
-  recordsDelayedStore,
+  DelayedRecords,
   type RecordsDelayedStore,
   type RecordsDelayedStoreOptions,
 } from '@leyyo/delayed-records';
 import { recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
+import { recordsDelayedStore } from '../src/records-delayed-store.ts';
 import { schemaRaceTest } from './schema-race.ts';
 
 let count = 0;
@@ -161,7 +162,7 @@ describe('the records delayed store', () => {
   test('[delayed-t92] the rounds and a wait count from the store clock, not the pod clock', async () => {
     // The store's clock is two hours ahead of this pod's.
     const { store } = await memoryStore({ clockRefreshMs: 0 }, () => Date.now() + 2 * HOUR);
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     const scheduled = await delayedJobs.schedule(RecordsGreetJob, {
       delayMs: HOUR,
       data: { name: 'ada' },
@@ -180,7 +181,7 @@ describe('the records delayed store', () => {
 
   test('[delayed-t93] a tenant job keeps its tenant in the record, one key per tenant, and runs in it', async () => {
     const { store } = await memoryStore();
-    delayedJobs.use(store);
+    delayedJobs.attach('main', store);
     delayedJobs.useIsolation(isolation);
     const input = { delayMs: 0, data: { name: 'ada' }, key: 'greet:ada' };
     const ofA = await tenantOf.run({ tenant: 'shop-a' }, () =>
@@ -227,5 +228,32 @@ describe('the records delayed store', () => {
       config.$testSet(SchemaConfig, {});
       config.$testSet(DelayedSchemaConfig, {});
     }
+  });
+});
+
+describe('DelayedRecords', () => {
+  test('[delayed-t124] attaches the records store of a record store as main of delayedJobs', async () => {
+    const entity = await memoryRecordStore();
+    const store = DelayedRecords.create().configure({ store: entity.name }).attach();
+    assert.equal(store.name, `records:${entity.name}`);
+    assert.equal(delayedJobs.getStore(), store);
+    testMatch.same(delayedJobs.names, ['main']);
+  });
+
+  test('[delayed-t125] refuses a second configure, an attach without configure and a taken name', () => {
+    const setup = DelayedRecords.create('billing').configure({ store: 'main' });
+    assert.throws(
+      () => setup.configure({ store: 'main' }),
+      testMatch.error({ code: 'leyyo.delayed.records.configured' }),
+    );
+    assert.throws(
+      () => DelayedRecords.create().attach(),
+      testMatch.error({ code: 'leyyo.delayed.records.not-configured' }),
+    );
+    setup.attach();
+    assert.throws(
+      () => DelayedRecords.create('billing').configure({ store: 'main' }).attach(),
+      testMatch.error({ code: 'leyyo.delayed.name-taken' }),
+    );
   });
 });

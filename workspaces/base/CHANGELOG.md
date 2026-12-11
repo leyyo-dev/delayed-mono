@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23 (2026-12-11)
+
+delayed: stores on the store convention
+
 ## 0.1.22 (2026-12-10)
 
 delayed: stop within the lifecycle budget; abort with ServiceUnavailableError

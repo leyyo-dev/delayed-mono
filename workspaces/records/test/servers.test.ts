@@ -16,7 +16,8 @@ import { SqlMysql } from '@leyyo/sql-mysql';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { delayedStoreSuite } from '@leyyo/delayed-testing';
-import { recordsDelayedStore, type RecordsDelayedStore } from '@leyyo/delayed-records';
+import type { RecordsDelayedStore } from '@leyyo/delayed-records';
+import { recordsDelayedStore } from '../src/records-delayed-store.ts';
 import { schemaRaceTest } from './schema-race.ts';
 
 // The records store on real servers, each when its keys are set (the keys of the drivers'

@@ -18,7 +18,7 @@ table the team writes and locks by hand, once per database.
 **What Leyyo offers.** One store on the system record layer, whatever the record store is:
 
 ```ts
-delayedJobs.use(recordsDelayedStore({ store: 'main' })); // PostgreSQL, MySQL, MongoDB, Couchbase, ...
+DelayedRecords.create().configure({ store: 'main' }).attach(); // PostgreSQL, MySQL, MongoDB, ...
 
 await delayedJobs.schedule(InvoiceReminderJob, {
   delayMs: 3 * 24 * 3_600_000,

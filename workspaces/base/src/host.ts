@@ -67,13 +67,14 @@ export class DelayedHost {
   /** Opens the store and starts the runner. */
   @OnReady()
   async start(call?: DelayedHookCall): Promise<void> {
-    if (delayedJobs.isConfigured) {
+    const isStartupComplete = call?.isStartupComplete;
+    await delayedJobs.start({ isStartupComplete, signal: call?.signal });
+    // Read after the start: it attaches a memory `main` when job classes have no store.
+    this._needsStop = delayedJobs.isConfigured;
+    if (this._needsStop) {
       // The force exit of the shutdown must cover the drain; the shutdown package warns when not.
       drainNeeds.need('delayed', DRAIN_MS);
     }
-    const isStartupComplete = call?.isStartupComplete;
-    this._needsStop = delayedJobs.isConfigured;
-    await delayedJobs.start({ isStartupComplete, signal: call?.signal });
     call?.signal.throwIfAborted();
     if (this._needsStop) {
       DelayedHost._canTick = isStartupComplete ?? (() => true);
