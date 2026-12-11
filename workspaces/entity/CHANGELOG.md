@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 (2026-12-11)
+
+delayed-entity README: the canceller goes to EntityOutbox, not OutboxRelay
+
 ## 0.1.13 (2026-12-11)
 
 delayed: stores on the store convention

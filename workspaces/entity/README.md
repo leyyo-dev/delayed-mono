@@ -109,7 +109,10 @@ takes; a trashed record keeps its jobs, since a recover before their time lets t
 ```ts
 const canceller = new RecordRemovedCanceller();
 await canceller.start(); // @OnReady; it needs {entity}.record-removed from the hub (mode shared)
-const relay = new OutboxRelay({ handlers: [canceller] }); // or: without a broker
+// The entity outbox hands it the events (or a broker does): `OutboxHost` of @leyyo/outbox runs it.
+EntityOutbox.create()
+  .configure({ handlers: [canceller] })
+  .attach(); // @leyyo/entity/outbox
 ```
 
 Each job keeps the references of its records (`refsOf`, `recordTies.refOf`:
