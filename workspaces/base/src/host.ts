@@ -1,4 +1,5 @@
 import {
+  containerOf,
   drainNeeds,
   type HookCall,
   Injectable,
@@ -68,7 +69,11 @@ export class DelayedHost {
   @OnServe()
   async start(call?: DelayedHookCall): Promise<void> {
     const isStartupComplete = call?.isStartupComplete;
-    await delayedJobs.start({ isStartupComplete, signal: call?.signal });
+    await delayedJobs.start({
+      isStartupComplete,
+      signal: call?.signal,
+      container: containerOf(this),
+    });
     // Read after the start: it attaches a memory `main` when job classes have no store.
     this._needsStop = delayedJobs.isConfigured;
     if (this._needsStop) {

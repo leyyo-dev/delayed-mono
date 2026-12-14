@@ -11,6 +11,7 @@ import {
   type HookCall,
   Injectable,
   OnVerify,
+  Container,
   nameOf,
   scheduledRounds,
   ServiceUnavailableError,
@@ -327,6 +328,31 @@ describe('delayed jobs', () => {
     const round = await delayedJobs.runDue(later(1000));
     assert.equal(round.parked, 1);
     assert.equal((await store.find('old'))?.lastError?.name, 'DeveloperError');
+  });
+
+  test('[delayed-t128] the runner knows the jobs of the container it starts with, not every job class of the process', async () => {
+    setSettings({ isTimed: false });
+    const store = memoryDelayedStore();
+    delayedJobs.$testReset();
+    delayedJobs.attach('main', store);
+    const now = new Date();
+    for (const [id, job, data] of [
+      ['greet', nameOf(GreetJob), { name: 'ada' }],
+      ['remind', nameOf(OrderReminderJob), { order: 'o-1' }],
+    ] as const) {
+      await store.add(
+        { id, job, data, runAt: now.toISOString(), createdAt: now.toISOString(), attempt: 0 },
+        'keep',
+        now,
+      );
+    }
+    await delayedJobs.start({ container: new Container({ classes: [GreetJob] }) });
+    onTestFinished(() => delayedJobs.stop());
+    const round = await delayedJobs.runDue(later(1000));
+    assert.equal(round.ran, 1);
+    assert.equal(round.parked, 1);
+    assert.deepEqual(ran, ['ada']);
+    assert.equal((await store.find('remind'))?.lastError?.name, 'DeveloperError');
   });
 
   test('[delayed-t33] the runner runs due jobs on its own once started, and stops', async () => {

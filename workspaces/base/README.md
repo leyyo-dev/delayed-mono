@@ -161,7 +161,10 @@ only under its token, so a pod whose claim was taken writes nothing. Before `run
 doubles from `retryMs` up to 5 minutes; after `maxAttempts` the job is parked and logged as an error.
 A try that fails with the caller's own error (a 4xx but 408, 409 and 429: a wrong message, a
 validation error) parks the job at once, since no later try mends it. A job of a class this
-process does not know is parked at once.
+process does not know is parked at once. The runner knows the `@DelayedJob` classes of the
+application's container (`containerOf` of `DelayedHost`; `delayedJobs.start({ container })`),
+not every job class loaded in the process, as the HTTP server mounts its controllers
+(delayed-t128).
 
 A claim counts its try before the job runs (`attempt` goes up in the claim's own write), so a job that
 ends its process (a crash, an out-of-memory kill) uses up its tries too: when a claim finds the

@@ -10,7 +10,7 @@ import {
   deployment,
   developerWarnings,
   schemaSteps,
-  registry,
+  container as globalContainer,
   settings,
   systemInfo,
   ServiceUnavailableError,
@@ -18,6 +18,7 @@ import {
   timeLimits,
   type StopWork,
   type HookTransport,
+  type Container,
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import type { AddOutcome } from './add-outcome.ts';
@@ -182,6 +183,11 @@ export interface DelayedJobs {
   start(options?: {
     readonly isStartupComplete?: (() => boolean) | undefined;
     readonly signal?: AbortSignal | undefined;
+    /**
+     * The container whose `@DelayedJob` classes the runner knows (`containerOf` of the host, the
+     * application's); the global one by default. A job class of another container is not run.
+     */
+    readonly container?: Container | undefined;
   }): Promise<void>;
   /** What the schema step `delayed` would make: the plan of the store, `[]` without a store. */
   planSchema(): Promise<readonly string[]>;
@@ -506,15 +512,18 @@ class DelayedJobsImpl implements DelayedJobs {
     options: {
       readonly isStartupComplete?: (() => boolean) | undefined;
       readonly signal?: AbortSignal | undefined;
+      readonly container?: Container | undefined;
     } = {},
   ): Promise<void> {
     if (this._isStarted) {
       return;
     }
     this._isOpened = true;
+    const container = options.container ?? globalContainer;
+    const jobs = container.classesBy(delayedJobDef);
     let entry = this._stores.get(DELAYED_DEFAULT_NAME);
     if (entry === undefined) {
-      if (registry.classesBy(delayedJobDef).length === 0) {
+      if (jobs.length === 0) {
         return;
       }
       // Jobs without an attached store: a memory `main`, checked when it is made.
@@ -528,7 +537,8 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     const store = entry.store;
     const signal = this._rounds.signal;
-    for (const cls of registry.classesBy(delayedJobDef)) {
+    jobCatalog.use(container);
+    for (const cls of jobs) {
       jobCatalog.know(cls);
     }
     // Only a store with a schema of its own asks the config, so a store of a test needs none.

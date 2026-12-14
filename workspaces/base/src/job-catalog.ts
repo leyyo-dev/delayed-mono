@@ -1,9 +1,11 @@
 import {
   compileHandler,
+  container as globalContainer,
   DeveloperError,
   nameOf,
   registry,
   type AnyClass,
+  type Container,
   type HandlerPlan,
 } from '@leyyo/core';
 import { BaseDelayedJob, delayedJobDef, type DelayedJobOptions } from './job.ts';
@@ -24,16 +26,22 @@ export interface JobCatalog {
    * @throws {DeveloperError} `leyyo.delayed.not-a-job`, `leyyo.delayed.duplicate-job`.
    */
   know(cls: AnyClass): KnownJob;
-  /** A job by its FQN: compiled already, or found among the classes of `@DelayedJob`. */
+  /**
+   * A job by its FQN: compiled already, or found among the `@DelayedJob` classes of the container
+   * the runner started with (`use`; the global one before), never of the whole process.
+   */
   findByName(id: string): KnownJob | undefined;
+  /** The container whose job classes `findByName` looks among; the runner's start sets it. */
+  use(container: Container): void;
   /** The FQNs of the compiled jobs. */
   readonly ids: readonly string[];
-  /** Forgets the compiled jobs. */
+  /** Forgets the compiled jobs and the container. */
   clear(): void;
 }
 
 class JobCatalogImpl implements JobCatalog {
   private readonly _jobs = new Map<string, KnownJob>();
+  private _container: Container | undefined;
 
   get ids(): readonly string[] {
     return [...this._jobs.keys()];
@@ -41,6 +49,11 @@ class JobCatalogImpl implements JobCatalog {
 
   clear(): void {
     this._jobs.clear();
+    this._container = undefined;
+  }
+
+  use(container: Container): void {
+    this._container = container;
   }
 
   know(cls: AnyClass): KnownJob {
@@ -88,7 +101,9 @@ class JobCatalogImpl implements JobCatalog {
     if (known !== undefined) {
       return known;
     }
-    const cls = registry.classesBy(delayedJobDef).find((i) => nameOf(i) === id);
+    const cls = (this._container ?? globalContainer)
+      .classesBy(delayedJobDef)
+      .find((i) => nameOf(i) === id);
     return cls === undefined ? undefined : this.know(cls);
   }
 }

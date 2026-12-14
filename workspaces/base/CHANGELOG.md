@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.27 (2026-12-14)
+
+Know the delayed jobs of the application's container, not of the whole process (delayed-78)
+
 ## 0.1.26 (2026-12-14)
 
 Start the delayed runner in @OnServe, after the checks of the start (common-1774)
