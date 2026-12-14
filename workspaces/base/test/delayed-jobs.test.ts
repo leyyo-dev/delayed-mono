@@ -573,6 +573,30 @@ describe('delayed jobs', () => {
     }
   });
 
+  test('[delayed-t127] a start that fails its checks never opens the runner: it starts in @OnServe', async () => {
+    setSettings({ isTimed: true, intervalMs: 60_000 });
+    const start = vi.spyOn(delayedJobs, 'start');
+    onTestFinished(() => {
+      start.mockRestore();
+    });
+
+    @Injectable()
+    class Refused {
+      @OnVerify()
+      check(): void {
+        throw new Error('injected verify failure');
+      }
+    }
+
+    try {
+      await assert.rejects(testTool.lifecycle([DelayedHost, GreetJob, Refused]).start());
+      assert.equal(start.mock.calls.length, 0);
+    } finally {
+      await delayedJobs.stop();
+      config.$testReset();
+    }
+  });
+
   test('[delayed-t106] a scheduled tick waits for startup completion', async () => {
     setSettings({ isTimed: false });
     let started = false;

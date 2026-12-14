@@ -4,7 +4,7 @@ import {
   Injectable,
   OnBootstrap,
   OnDrain,
-  OnReady,
+  OnServe,
   OnShutdown,
   scheduledRounds,
   settings,
@@ -65,7 +65,7 @@ export class DelayedHost {
   }
 
   /** Opens the store and starts the runner. */
-  @OnReady()
+  @OnServe()
   async start(call?: DelayedHookCall): Promise<void> {
     const isStartupComplete = call?.isStartupComplete;
     await delayedJobs.start({ isStartupComplete, signal: call?.signal });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.26 (2026-12-14)
+
+Start the delayed runner in @OnServe, after the checks of the start (common-1774)
+
 ## 0.1.25 (2026-12-11)
 
 delayed: jobs run in the delayed call kind, apart from a broker's event (common-1760)
