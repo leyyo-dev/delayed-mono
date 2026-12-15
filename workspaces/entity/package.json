@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-entity",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Leyyo delayed jobs tied to records of @leyyo/entity: a job is skipped when its records are gone, in the trash or moved on",
   "keywords": [
     "leyyo",
@@ -58,15 +58,16 @@
   "peerDependencies": {
     "@leyyo/core": "^2.0.168",
     "@leyyo/delayed": "^0.1.11",
-    "@leyyo/entity": "^2.0.75"
+    "@leyyo/entity": "^2.0.106"
   },
   "devDependencies": {
     "@leyyo/cache": "^2.0.15",
     "@leyyo/common-i18n": "^2.0.52",
     "@leyyo/core": "^2.0.168",
     "@leyyo/delayed": "*",
-    "@leyyo/entity": "^2.0.75",
+    "@leyyo/entity": "^2.0.106",
     "@leyyo/entity-types": "^2.0.23",
+    "@leyyo/outbox": "^2.0.9",
     "@leyyo/record": "^0.1.1"
   }
 }

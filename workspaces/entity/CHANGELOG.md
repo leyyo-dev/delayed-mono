@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 (2026-12-15)
+
+Job isolation from entityContext.isolationValues(); test on EntityOutbox (entity-713)
+
 ## 0.1.15 (2026-12-15)
 
 RecordRemovedCanceller: the example on EntityOutbox

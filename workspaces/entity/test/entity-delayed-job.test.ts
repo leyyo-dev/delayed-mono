@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { DeveloperError, Field } from '@leyyo/core';
 import { cache } from '@leyyo/cache';
@@ -19,12 +19,13 @@ import {
 import {
   Entity,
   entityContext,
-  OutboxRelay,
   lookupSources,
   repositories,
   type EntityDocument,
   type Repo,
 } from '@leyyo/entity';
+import { EntityOutbox } from '@leyyo/entity/outbox';
+import { outboxes } from '@leyyo/outbox';
 import { recordStores } from '@leyyo/record';
 import { drainOutbox, repoOf } from '@leyyo/entity/testing';
 import { MemoryRecordStore } from '@leyyo/record/testing';
@@ -274,7 +275,12 @@ describe('jobs tied to records', () => {
     const trashed = await invoice();
     const gone = await remind({ records: [recordTies.of(Invoice, removed)] });
     const kept = await remind({ records: [recordTies.of(Invoice, trashed)] });
-    const relay = new OutboxRelay({ handlers: [new RecordRemovedCanceller()] });
+    const relay = EntityOutbox.create()
+      .configure({ handlers: [new RecordRemovedCanceller()] })
+      .attach();
+    onTestFinished(() => {
+      outboxes.$testReset();
+    });
     await drainOutbox(relay);
     await invoices.remove(removed);
     await invoices.trash(trashed);
