@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-entity",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Leyyo delayed jobs tied to records of @leyyo/entity: a job is skipped when its records are gone, in the trash or moved on",
   "keywords": [
     "leyyo",

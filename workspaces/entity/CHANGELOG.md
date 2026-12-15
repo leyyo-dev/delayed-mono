@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-15)
+
+RecordRemovedCanceller: the example on EntityOutbox
+
 ## 0.1.14 (2026-12-11)
 
 delayed-entity README: the canceller goes to EntityOutbox, not OutboxRelay

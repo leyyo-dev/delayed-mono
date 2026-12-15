@@ -24,7 +24,7 @@ const log = logger.named('leyyo.delayed.entity.RecordRemovedCanceller');
  * const canceller = new RecordRemovedCanceller();
  * await canceller.start(); // e.g. in @OnReady
  * await canceller.stop(); // e.g. in @OnDrain
- * const relay = new OutboxRelay({ handlers: [canceller] }); // without a broker
+ * EntityOutbox.create().configure({ handlers: [canceller] }).attach(); // without a broker
  * ```
  */
 export class RecordRemovedCanceller implements OutboxHandler {
