@@ -16,6 +16,7 @@ import {
   scheduledRounds,
   ServiceUnavailableError,
   timeLimits,
+  developerWarnings,
 } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
@@ -396,6 +397,74 @@ describe('delayed jobs', () => {
     config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' }, 'env')] });
     await delayedJobs.start();
     await delayedJobs.stop();
+  });
+
+  test('[delayed-t132] an empty reason of the option never hides the variable: the memory main runs and is logged once with the reason of the variable', async () => {
+    onTestFinished(() => {
+      config.$testReset();
+    });
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    delayedJobs.$testReset();
+    delayedJobs.attachMemory('main', { memory: { reason: ' ' } });
+    config.$testReset();
+    config.load({
+      sources: [
+        testTool.source(
+          { DEPLOY_ENV: 'production', DELAYED_MEMORY_REASON: 'a preview deploy' },
+          'env',
+        ),
+      ],
+    });
+    await delayedJobs.start();
+    await delayedJobs.stop();
+    assert.deepEqual(
+      warned.mock.calls
+        .filter((c) => c[0] === 'leyyo.delayed.memory.exception')
+        .map((c) => c[2]?.['reason']),
+      ['a preview deploy'],
+    );
+  });
+
+  test('[delayed-t133] in a process that never starts the runner the first use of a memory main is checked: refused without a reason and nothing kept, logged once with one', async () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+      vi.unstubAllEnvs();
+      config.$testReset();
+    });
+    const logged = (): (Record<string, unknown> | undefined)[] =>
+      warned.mock.calls.filter((c) => c[0] === 'leyyo.delayed.memory.exception').map((c) => c[2]);
+    const remind = (order: string): Promise<unknown> =>
+      delayedJobs.schedule(OrderReminderJob, { delayMs: HOUR, data: { order } });
+    config.$testReset();
+    delayedJobs.$testReset();
+    const early = delayedJobs.attachMemory();
+    // Before the config stage the variable cannot be read: nothing is decided yet.
+    await remind('o-early');
+    assert.deepEqual(logged(), []);
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' }, 'env')] });
+    assert.equal(await testTool.rejectionCodeOf(remind('o-133')), 'leyyo.delayed.memory-refused');
+    assert.equal(
+      await testTool.rejectionCodeOf(delayedJobs.runDue(later(2 * HOUR))),
+      'leyyo.delayed.memory-refused',
+    );
+    assert.deepEqual(await early.findByRef?.('shop.Order||o-133'), [], 'nothing is kept');
+
+    delayedJobs.$testReset();
+    const stated = delayedJobs.attachMemory('main', { memory: { reason: 'one pod' } });
+    await remind('o-133');
+    await remind('o-134');
+    await delayedJobs.runDue();
+    assert.equal((await stated.findByRef?.('shop.Order||o-133'))?.length, 1);
+    assert.deepEqual(
+      logged().map((i) => i?.['reason']),
+      ['one pod'],
+    );
+    assert.match(String(logged()[0]?.['hint']), /taken as given and cannot be checked/);
   });
 
   test('[delayed-t60] lists parked jobs in the shape of every list and corrects a page out of range', async () => {

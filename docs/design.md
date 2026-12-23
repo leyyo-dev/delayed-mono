@@ -39,7 +39,15 @@ names the record store the records live in and hands the store to
 attached `main` a memory store is made at the first use: with the developer warning
 `leyyo.delayed.memory` in `development` and `test`, refused elsewhere
 (`leyyo.delayed.memory-refused`) unless a reason is given (`memory: { reason }` of `attachMemory`,
-`DELAYED_MEMORY_REASON`). `delayedJobs.use(...)` and the export `recordsDelayedStore` were
+`DELAYED_MEMORY_REASON`). The check runs at the start of the runner; a process that never starts
+it (no `DelayedHost`, only `delayedJobs.schedule` and the like) has no start to fail at, so there
+the first use of the memory `main` checks it (the user, 2026-12-23): refused, the call fails and
+keeps nothing; allowed, the line `leyyo.delayed.memory.exception` is logged then (now with a
+`hint`). Each store is checked and logged once, whichever path comes first; a later use costs one
+flag. A use before the config stage is not checked yet (the variable cannot be read there); the
+start or the next use is. An empty option no longer hides the variable (before,
+`memory: { reason: '' }` was refused although `DELAYED_MEMORY_REASON` was set). A store taken with
+`delayedJobs.getStore()` and written by hand is not checked there. `delayedJobs.use(...)` and the export `recordsDelayedStore` were
 removed in the same change (delayed-107). No Redis store: a lost job is a job that never runs,
 and a lost tie is a job that runs although its record is gone.
 

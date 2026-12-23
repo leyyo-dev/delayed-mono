@@ -256,6 +256,8 @@ interface DelayedEntry {
   readonly store: DelayedStore;
   readonly options: DelayedAttachOptions;
   readonly isMemory: boolean;
+  /** Whether a memory store passed the check against the environment: checked, and logged, once. */
+  isChecked: boolean;
 }
 
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
@@ -940,9 +942,17 @@ class DelayedJobsImpl implements DelayedJobs {
     return store.now === undefined ? new Date() : store.now();
   }
 
-  /** The store `main` (a memory one when none is attached), opened once. */
+  /**
+   * The store `main` (a memory one when none is attached), opened once. A memory `main` not checked
+   * yet is checked first: a process that never starts the runner has no start to fail at, so its
+   * first use of the store checks.
+   */
   private async _open(): Promise<DelayedStore> {
     const store = this.getStore();
+    const entry = this._stores.get(DELAYED_DEFAULT_NAME);
+    if (entry?.isMemory === true && !entry.isChecked) {
+      this._checkMemory(entry);
+    }
     if (!this._isOpen) {
       await store.open();
       this._isOpen = true;
@@ -983,7 +993,7 @@ class DelayedJobsImpl implements DelayedJobs {
         },
       );
     }
-    const entry: DelayedEntry = { name, store, options, isMemory };
+    const entry: DelayedEntry = { name, store, options, isMemory, isChecked: false };
     if (this._isOpened && isMemory) {
       // Made after the start (a memory `main` made by its first use): checked here, so a refused
       // one fails the call that made it and never keeps a job.
@@ -993,8 +1003,14 @@ class DelayedJobsImpl implements DelayedJobs {
     return entry;
   }
 
-  /** A warning in `development` and `test`, a reason everywhere else. */
+  /**
+   * A warning in `development` and `test`, a reason everywhere else. Each store is checked, and
+   * logged, once, whichever comes first: the start or its first use.
+   */
   private _checkMemory(entry: DelayedEntry): void {
+    if (entry.isChecked) {
+      return;
+    }
     const environment = deployment.environment;
     if (environment === 'development' || environment === 'test') {
       developerWarnings.warn(
@@ -1006,10 +1022,19 @@ class DelayedJobsImpl implements DelayedJobs {
           fix: `Attach a store: DelayedRecords.create('${entry.name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records.`,
         },
       );
+      entry.isChecked = true;
       return;
     }
-    const reason = entry.options.memory?.reason ?? config.get(DelayedMemoryConfig).reason;
-    if (reason === undefined || reason.trim() === '') {
+    if (!config.isLoaded) {
+      // A use before the config stage: the variable cannot be read yet, so the check waits for the
+      // start or for the first use after it.
+      return;
+    }
+    // The option first, the variable second; an empty text of one never hides the other.
+    const reason = [entry.options.memory?.reason, config.get(DelayedMemoryConfig).reason].find(
+      (i) => typeof i === 'string' && i.trim() !== '',
+    );
+    if (reason === undefined) {
       throw new DeveloperError(
         'leyyo.delayed.memory-refused',
         `The store ${entry.name} of delayed jobs would keep its jobs in memory in ${environment}`,
@@ -1024,8 +1049,14 @@ class DelayedJobsImpl implements DelayedJobs {
     developerWarnings.warn(
       'leyyo.delayed.memory.exception',
       `The store ${entry.name} of delayed jobs keeps its jobs in memory in ${environment}`,
-      { store: entry.name, environment, reason },
+      {
+        store: entry.name,
+        environment,
+        reason,
+        hint: 'The reason is taken as given and cannot be checked. A memory store loses its jobs when the pod dies and runs them in that pod only.',
+      },
     );
+    entry.isChecked = true;
   }
 
   private _durableStores(): DelayedStore[] {
