@@ -148,23 +148,15 @@ describe('jobs tied to records', () => {
     assert.deepEqual(ran, ['remind']);
   });
 
-  test('[delayed-t50] is skipped for good when its record is in the trash at its time, also after a recover', async () => {
+  test('[delayed-t50] is skipped for good when its record is in the trash at its time', async () => {
     const id = await invoice();
     const scheduled = await remind({ records: [recordTies.of(Invoice, id)] });
-    const trashId = await invoices.trash(id);
+    await invoices.trash(id);
     const event = await runLater();
     assert.equal(event?.outcome, 'skipped');
     assert.equal(event.reason, 'record-trashed');
-    await invoices.recover(trashId);
     assert.equal(await delayedJobs.find(scheduled.id), undefined);
     assert.deepEqual(ran, []);
-  });
-
-  test('[delayed-t51] runs when its record was recovered before its time', async () => {
-    const id = await invoice();
-    await remind({ records: [recordTies.of(Invoice, id)] });
-    await invoices.recover(await invoices.trash(id));
-    assert.equal((await runLater())?.outcome, 'ran');
   });
 
   test('[delayed-t52] is skipped when its record was removed for good', async () => {
@@ -298,6 +290,30 @@ describe('jobs tied to records', () => {
     await drainOutbox(relay);
     assert.equal(await delayedJobs.find(gone.id), undefined);
     assert.notEqual(await delayedJobs.find(kept.id), undefined);
+  });
+
+  test('[delayed-t130] cancels the jobs of a trashed record once the purge removes it', async () => {
+    const id = await invoice();
+    const scheduled = await remind({ records: [recordTies.of(Invoice, id)] });
+    const canceller = new RecordRemovedCanceller();
+    await canceller.start();
+    const relay = EntityOutbox.create()
+      .configure({ handlers: [canceller] })
+      .attach();
+    onTestFinished(async () => {
+      await canceller.stop();
+      outboxes.$testReset();
+      outboxTargets.$testReset();
+    });
+    await invoices.trash(id);
+    await drainOutbox(relay);
+    assert.notEqual(await delayedJobs.find(scheduled.id), undefined);
+    // Every invoice trashed so far goes, this one among them.
+    assert.ok((await invoices.purgeTrash(later(HOUR))) >= 1);
+    assert.equal(await invoices.stateIn({}, id), undefined);
+    await drainOutbox(relay);
+    assert.equal(await delayedJobs.find(scheduled.id), undefined);
+    assert.deepEqual(ran, []);
   });
 
   test('[delayed-t129] the started canceller is the reader of record-removed: also of a repository made after start, of nothing else, and of nothing after stop', async () => {

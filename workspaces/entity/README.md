@@ -87,9 +87,9 @@ keeps (a repository) or reads from another service (a remote, `lookupSources.rem
 
 With `skipWhen: 'any'` (the default) the first record that is not as expected skips the job; with
 `'all'` the job is skipped only when none of its records is (`records-gone`). A job without records
-runs. The skip is final: a record recovered from the trash after the job's time does not bring the
-job back (the user, 2026-11-25); one recovered before the time lets it run. The hooks of
-`@leyyo/delayed` hear `skipped` with the reason.
+runs. The skip is final, and so is the trash: `@leyyo/entity` restores no record, and its purge
+removes a trashed one for good minutes later (`trashRetentionMs`, 5 minutes by default). The hooks
+of `@leyyo/delayed` hear `skipped` with the reason.
 
 A record of another service is read through its remote as its live ref: `field` is a field
 of the ref, there is no `revision` to expect, and a record that is removed or in the trash is
@@ -104,7 +104,8 @@ first. A record of an entity with neither a repository nor a remote in this serv
 
 A job of a removed record waits until its time and is skipped then. `RecordRemovedCanceller`
 cancels it as soon as the record is removed for good instead, which only saves the room the job
-takes; a trashed record keeps its jobs, since a recover before their time lets them run.
+takes. A trashed record keeps its jobs until the purge removes it, which cancels them like any
+other remove; one due before that is skipped at its time (`record-trashed`).
 
 ```ts
 const canceller = new RecordRemovedCanceller();
@@ -145,8 +146,7 @@ call runs the round (delayed-t86). A tie's record is still read in its own isola
 
 A job could be an entity tied by `cascade` and `mark` relations, so that the trash of a record
 takes its jobs with it. Checking the records right before a job runs gives the same result without
-that: a job of a trashed record is skipped at its time, one of a recovered record runs, one of a
-removed record is skipped. It needs no reverse index, no worker and no store of its own, and it
+that: a job of a trashed record is skipped at its time, and so is one of a removed record. It needs no reverse index, no worker and no store of its own, and it
 also covers what relations cannot: a record that is still live but moved on (a state machine's
 timed move, leyyo/flow-mono flow-18). The cost: a job of a deleted record waits in the store until
 its time, then it is skipped and removed, unless `RecordRemovedCanceller` cancels it at once.

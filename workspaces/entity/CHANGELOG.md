@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.18 (2026-12-23)
+
+no recovery: a soft-deleted record's jobs end with its purge
+
 ## 0.1.17 (2026-12-23)
 
 declare the lifecycle events this package reads (prd.11)

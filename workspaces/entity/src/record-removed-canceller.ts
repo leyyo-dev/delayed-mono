@@ -14,9 +14,11 @@ const log = logger.named('leyyo.delayed.entity.RecordRemovedCanceller');
 
 /**
  * Cancels the waiting delayed jobs tied to a record as soon as the record is removed for good,
- * instead of skipping them at their time; a trashed record keeps its jobs, since a recover before
- * their time lets them run. Optional: without it the jobs of a removed record wait until their time
- * and are skipped then (`record-removed`); it only saves the room they take in the store.
+ * instead of skipping them at their time. A trashed record keeps its jobs until the purge of
+ * `@leyyo/entity` removes it (minutes later by default), which is a remove like any other; a job
+ * due before that is skipped at its time (`record-trashed`). Optional: without it the jobs of a
+ * removed record wait until their time and are skipped then (`record-removed`); it only saves the
+ * room they take in the store.
  *
  * It needs the topic `{entity}.record-removed` of every entity this service keeps or reads
  * (`lookupSources`), also of those added after `start`, from the hub of `@leyyo/core` (mode `shared`:

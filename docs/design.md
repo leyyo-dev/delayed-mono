@@ -155,13 +155,23 @@ cache):
 
 - **"Any" or "all".** `skipWhen: 'any'` (the default) skips the job at the first record that is not
   as expected; `'all'` only when none is (`records-gone`).
-- **Due while in the trash: skipped** (the user, 2026-11-25), and the skip is final: a recover after
-  the job's time does not bring it back. A record recovered before the time lets the job run.
+- **Due while in the trash: skipped** (the user, 2026-11-25), and the skip is final.
+- **No recovery (2026-12-23).** `@leyyo/entity` 2.0.130 removed `repo.recover` and the trash list:
+  a trashed record never comes back, and its purge removes it for good after `trashRetentionMs`
+  (5 minutes by default). Gone here: "a record recovered before the time lets the job run"
+  (delayed-t51) and the recover of delayed-t50. Nothing else changed, **decided by proposal, by the
+  session that works the todo, not by the user yet; 2026-12-23**: the jobs of a trashed record are
+  still not cancelled at the trash, only skipped at their time (`record-trashed`) or cancelled at
+  the remove of the purge (section 9, delayed-t130). Cancelling at `record-trashed` too was
+  weighed and left out: it would make every trash of a followed entity write a second lifecycle
+  event to free a job's room at most one purge wait earlier, and the canceller only ever saves
+  room; the check before `run` is what keeps a job of a deleted record from running. A product
+  that sets a long `trashRetentionMs` has its jobs wait that long, or until their time.
 - **What it expects** (leyyo/flow-mono, flow-18): a revision or a field with its values; a record
   that moved on skips the job, so a timed move of a state machine is a no-op once the record left
   that state. The hooks hear `skipped` with the reason.
 - **Why not an entity with `cascade` and `mark` relations**, as first designed: the check gives the
-  same results (trashed, recovered, removed) with no reverse index, no worker, no store of its own
+  same results (trashed, removed) with no reverse index, no worker, no store of its own
   and any store of `@leyyo/delayed`, and it also sees a record that is live but moved on, which
   relations cannot. The cost: a job of a deleted record waits until its time, then it is skipped.
 - A record of another service is read through its remote (`lookupSources`) as its live ref:
@@ -202,7 +212,9 @@ A job keeps the references of its records (`refs`, from `refsOf` of its class; `
 (`findByRef`: the collection `leyyo_delayed_job_refs` of `@leyyo/delayed-records`).
 `RecordRemovedCanceller` of `@leyyo/delayed-entity` hears `{entity}.record-removed` (hub, mode
 `shared`, or the outbox relay) and cancels them with `delayedJobs.cancelByRef`. Optional: the check
-before `run` skips them anyway; it only saves the room they take. A trashed record keeps its jobs.
+before `run` skips them anyway; it only saves the room they take. A trashed record keeps its jobs
+until the purge of `@leyyo/entity` removes it: that remove writes `record-removed` like any other,
+so they are cancelled then (delayed-t130; 2026-12-23, see section 5).
 
 **The canceller declares its reader (2026-12-23).** Since `@leyyo/entity` 2.0.129 a write leaves a
 lifecycle event only when something reads it, and a relay handler or a hub need is not known to the
