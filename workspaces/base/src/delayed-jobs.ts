@@ -103,7 +103,8 @@ export interface DelayedJobs {
   attachMemory(name?: string, options?: DelayedAttachOptions): DelayedStore;
   /**
    * The store of a name (`main` by default). Without an attached `main`, a memory one is made for
-   * it.
+   * it; made after a start that found nothing to start (`DelayedHost`), its runner starts then, as
+   * for a `main` attached late.
    * @throws {DeveloperError} `leyyo.delayed.unknown` for another name never attached;
    * `leyyo.delayed.memory-refused` when the memory `main` is made after the start outside
    * `development` and `test` without a reason.
@@ -188,6 +189,11 @@ export interface DelayedJobs {
      * application's); the global one by default. A job class of another container is not run.
      */
     readonly container?: Container | undefined;
+    /**
+     * Called once when the runner started, also the runner of a `main` that came after this call
+     * (attached, or made in memory by a first use): the host states its drain budget there.
+     */
+    readonly onStarted?: (() => void) | undefined;
   }): Promise<void>;
   /** What the schema step `delayed` would make: the plan of the store, `[]` without a store. */
   planSchema(): Promise<readonly string[]>;
@@ -257,6 +263,7 @@ interface StartOptions {
   readonly isStartupComplete?: (() => boolean) | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly container?: Container | undefined;
+  readonly onStarted?: (() => void) | undefined;
 }
 
 /** An attached store and how it was attached. */
@@ -333,8 +340,11 @@ class DelayedJobsImpl implements DelayedJobs {
         fix: `Attach it at start, e.g. DelayedRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records.`,
       });
     }
-    // Made by its first use, never started here: with job classes the start made it already.
-    return this._add(name, memoryDelayedStore(), {}, true).store;
+    // Made by its first use. After a start that found nothing to start, its runner starts now, as
+    // for a `main` attached late: a job scheduled into it would wait for ever otherwise.
+    const entry = this._add(name, memoryDelayedStore(), {}, true);
+    this._startLate(entry);
+    return entry.store;
   }
 
   findStore(name = DELAYED_DEFAULT_NAME): DelayedStore | undefined {
@@ -548,7 +558,11 @@ class DelayedJobsImpl implements DelayedJobs {
       if (jobs.length === 0) {
         // Nothing to start yet: a `main` attached from here on is started as it is attached. The
         // signal of the hook is not kept; it belongs to the start that ended.
-        this._waiting = { isStartupComplete: options.isStartupComplete, container };
+        this._waiting = {
+          isStartupComplete: options.isStartupComplete,
+          container,
+          onStarted: options.onStarted,
+        };
         return;
       }
       // Jobs without an attached store: a memory `main`, checked when it is made.
@@ -576,6 +590,7 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     this._isStarted = true;
     this._isStartupComplete = options.isStartupComplete;
+    options.onStarted?.();
     const isTimed = settings.get(DelayedSettings).isTimed;
     log.info('started', { store: store.name, jobs: jobCatalog.ids, isTimed });
     if (isTimed) {
@@ -976,6 +991,10 @@ class DelayedJobsImpl implements DelayedJobs {
       await this._lateStart;
     }
     const store = this.getStore();
+    if (!isStart && this._lateStart !== undefined) {
+      // This use made the memory `main` after the start: its runner is starting and opens it.
+      await this._lateStart;
+    }
     const entry = this._stores.get(DELAYED_DEFAULT_NAME);
     if (entry?.isMemory === true && !entry.isChecked) {
       this._checkMemory(entry);
@@ -996,11 +1015,13 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   /**
-   * Starts the runner on a `main` attached after a `start` that found nothing to start, the way
+   * Starts the runner on a `main` that came after a `start` that found nothing to start (attached,
+   * or the memory one a first use made), the way
    * that start would have: its schema where the config says so, its open, the timer. What fails is
    * logged as an error, never thrown into the caller of `attach()`; the next use of the store
    * opens it, and the runner waits for the next `start`. A store of another name holds no jobs
-   * and is opened by nobody, before the start or after it.
+   * (no job class names a store; `schedule` and the runner read `main`), so nobody opens it,
+   * before the start or after it: who takes it with `getStore(name)` opens it.
    */
   private _startLate(entry: DelayedEntry): void {
     const options = this._waiting;

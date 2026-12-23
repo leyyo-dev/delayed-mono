@@ -34,8 +34,9 @@ const ROUND = 'leyyo.delayed';
  * startup succeeds and stops when the application drains: it aborts the running jobs' signals and
  * waits for them within the hook's budget (less a tenth, at most 1 s), with no limit on a direct
  * `stop()`. Without
- * a store and without a job class it starts nothing; a `main` attached after that (while the
- * application runs) is opened and its runner started as it is attached, and stopped at the drain. It also puts the runner into the "scheduled"
+ * a store and without a job class it starts nothing; a `main` that comes after that (attached while
+ * the application runs, or the memory one a first use makes) is opened and its runner started then,
+ * with the same drain budget, and stopped at the drain. It also puts the runner into the "scheduled"
  * entry point of `@leyyo/core`: the round `leyyo.delayed` of `scheduledRounds`, added at bootstrap
  * and removed at shutdown, runs `delayedJobs.tick({ deadline })` at every tick of a platform cron
  * when the runner keeps no timer of its own (`DelayedSettings.isTimed: false`), from the start
@@ -76,13 +77,15 @@ export class DelayedHost {
       isStartupComplete,
       signal: call?.signal,
       container: containerOf(this),
+      // The force exit of the shutdown must cover the drain; the shutdown package warns when not.
+      // Stated when a runner starts, now or for a `main` that comes later, never without one: an
+      // application that keeps no delayed job asks for no drain time.
+      onStarted: () => {
+        drainNeeds.need('delayed', DRAIN_MS);
+      },
     });
     // Read after the start: it attaches a memory `main` when job classes have no store.
     this._needsStop = delayedJobs.isConfigured;
-    if (this._needsStop) {
-      // The force exit of the shutdown must cover the drain; the shutdown package warns when not.
-      drainNeeds.need('delayed', DRAIN_MS);
-    }
     call?.signal.throwIfAborted();
     const isEarly = this._needsStop;
     // A `main` attached after this hook starts the runner then (record-39): the tick asks it.
@@ -94,10 +97,10 @@ export class DelayedHost {
   /** Stops the runner and waits for the running jobs. */
   @OnDrain({ timeoutMs: DRAIN_MS })
   async stop(call?: HookCall): Promise<void> {
-    // The runner of a `main` attached after the start is stopped too; before `start` ran, or
-    // without any store, there is nothing to stop.
-    if (!this._needsStop && !(this._isServed && delayedJobs.isConfigured)) {
-      this._isServed = false;
+    // The runner of a `main` that came after the start is stopped too, and a start that found
+    // nothing is forgotten: a `main` that comes after the drain starts no runner nobody would
+    // stop. Before `start` ran there is nothing to stop.
+    if (!this._needsStop && !this._isServed) {
       DelayedHost._canTick = undefined;
       return;
     }

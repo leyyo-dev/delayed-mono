@@ -59,10 +59,13 @@ aborts the running jobs' `ctx.signal` and waits for them within the drain hook's
 the default force exit of the shutdown) less a tenth of it, at most 1 s, so the hook ends in time; a
 direct `stop()`, or a budget of `0`, waits with no time limit (delayed-t119 to delayed-t121). A job
 that did not end is claimed again after its claim ends. Without a
-store and without a job class nothing starts; a job class without a store runs on a memory `main`
-(see above); a `main` attached after such a start, while the application runs, is opened (its
-table first where the schema is made at start) and its runner started as it is attached, a failure
-logged as an error and never thrown into `attach()`. The rounds of the runner's timer are deferred work of
+store and without a job class nothing starts, and no drain time is asked for; a job class without
+a store runs on a memory `main` (see above); a `main` that comes after such a start, while the
+application runs (attached, or made in memory by a first use such as `schedule`), is opened (its
+table first where the schema is made at start) and its runner started then, with the same drain
+budget, a failure logged as an error and never thrown into `attach()` (delayed-t134 to
+delayed-t139). Only `main` holds jobs: a store attached under another name is for the code that
+takes it with `delayedJobs.getStore(name)`, and that code opens it. The rounds of the runner's timer are deferred work of
 `backgroundWork` (`@leyyo/core`), so the stop of the application waits for a round's last writes
 (at most a hook's time) before the shutdown hooks close the store. The renew of a running job's
 claim stays a timer of its own: it lives only while the job runs, and must keep renewing inside

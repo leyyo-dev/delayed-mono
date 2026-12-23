@@ -156,14 +156,33 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   error (`the delayed jobs of a store attached after the start could not start`) and never thrown
   into the caller of `attach()`: `serve` is the last stage, so no later hook could stop the start
   on it; the next use opens the store, and the runner waits for the next start. The host's tick
-  asks `delayedJobs.isStarted`, and its drain stops such a runner too. Left as it is, on purpose:
-  the memory `main` a first use makes after the start is checked (prd.12) but starts no runner
-  (with job classes the start made it already; classes loaded later are the known limit of
-  record-39); a store of another name holds no jobs and is opened by nobody, early or late; the
-  drain budget (`drainNeeds`) is stated only by a start that found a store; with job classes and
-  no store the start makes the memory `main`, so a `main` attached later is refused
+  asks `delayedJobs.isStarted`, and its drain stops such a runner too. With job classes and no store
+  the start makes the memory `main`, so a `main` attached later is refused
   (`leyyo.delayed.name-taken`). The record and entity stores go through the record store of their
   name and keep no connection of their own (delayed-t134 to delayed-t136).
+- **What the first round left** (record-39, 2026-12-24; decided by proposal (2026-12-24)).
+  - _The drain budget._ `drainNeeds.need('delayed', 5000)` is stated when a runner starts
+    (`onStarted` of `delayedJobs.start`, which the host passes and a waiting start keeps), early or
+    late, and never without one: core takes a need at any time (the shutdown package checks it
+    against `INFRA_FORCE_EXIT_AFTER_MS` as it comes, once the config is loaded), so no core change
+    was needed. Not stated at every start of the host on purpose: an application that loads the
+    package and keeps no job would ask for drain time it never uses (delayed-t137).
+  - _The memory `main` of a first use after the start_ gets its runner the same late way
+    (delayed-t138). It is not a mistake by design: section 2 makes a memory `main` at the first use
+    and checks it there (prd.12), and `schedule` compiles the job class it is given, so the job can
+    run in this pod; without a runner it was kept and never claimed. The use that made the store
+    waits for that start, so the store is opened once. A refused one (outside `development` and
+    `test`, no reason) fails the call before anything starts (delayed-t139). A process without
+    `DelayedHost` starts nothing, as before: nobody would stop the runner.
+  - _After the drain_ the host now forgets a start that found nothing. Before, a `main` attached
+    or made after the drain started a runner that no hook stopped (found with delayed-t139).
+  - _A store of another name_ is by design, not a defect: no job class names a store
+    (`DelayedJobOptions` has none), and `schedule` and the runner read `main`. Another name exists
+    only for the code that takes it with `delayedJobs.getStore(name)` and drives it by hand, and
+    that code opens it; the host opening it would connect to a store nothing of leyyo reads. Its
+    schema is still made by the deploy step (`applySchema` covers every durable store).
+  - Still open: `@DelayedJob` classes loaded after the start are not known to the runner's
+    container (a job of such a class runs only once `schedule` compiled it in this pod).
 
 ## 5. Tied to records (`@leyyo/delayed-entity`)
 
