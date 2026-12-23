@@ -197,6 +197,8 @@ export interface DelayedJobs {
   stop(timeoutMs?: number): Promise<void>;
   /** Whether a `main` store is attached (a memory one too). */
   readonly isConfigured: boolean;
+  /** Whether the runner started and has not stopped. */
+  readonly isStarted: boolean;
   /** Only for tests: forgets the stores, the hooks and the jobs, and stops the timer. */
   $testReset(): void;
 }
@@ -250,6 +252,13 @@ const emptyRound = (): Record<DelayedJobOutcome, number> => ({
   cancelled: 0,
 });
 
+/** What `start` takes. */
+interface StartOptions {
+  readonly isStartupComplete?: (() => boolean) | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly container?: Container | undefined;
+}
+
 /** An attached store and how it was attached. */
 interface DelayedEntry {
   readonly name: string;
@@ -268,6 +277,13 @@ class DelayedJobsImpl implements DelayedJobs {
   private _isOpened = false;
   private _isOpen = false;
   private _isStarted = false;
+  /**
+   * The options of a `start` that found neither a `main` nor a job class and started nothing: a
+   * `main` attached since is started with them (record-39). Forgotten by `stop`.
+   */
+  private _waiting: StartOptions | undefined;
+  /** The start of a `main` attached after `start`, while it runs: a use of the store waits for it. */
+  private _lateStart: Promise<void> | undefined;
   private _isStartupComplete: (() => boolean) | undefined;
   /** Cancels the planned round (`backgroundWork.retryLater`). */
   private _cancelNext: StopWork | undefined;
@@ -281,6 +297,10 @@ class DelayedJobsImpl implements DelayedJobs {
       ? systemInfo.instance
       : `${systemInfo.instance}:${String(systemInfo.pid)}`;
 
+  get isStarted(): boolean {
+    return this._isStarted;
+  }
+
   get isConfigured(): boolean {
     return this._stores.has(DELAYED_DEFAULT_NAME);
   }
@@ -290,11 +310,15 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   attach(name: string, store: DelayedStore, options: DelayedAttachOptions = {}): DelayedStore {
-    return this._add(name, store, options, false).store;
+    const entry = this._add(name, store, options, false);
+    this._startLate(entry);
+    return entry.store;
   }
 
   attachMemory(name = DELAYED_DEFAULT_NAME, options: DelayedAttachOptions = {}): DelayedStore {
-    return this._add(name, memoryDelayedStore(), options, true).store;
+    const entry = this._add(name, memoryDelayedStore(), options, true);
+    this._startLate(entry);
+    return entry.store;
   }
 
   getStore(name = DELAYED_DEFAULT_NAME): DelayedStore {
@@ -309,7 +333,8 @@ class DelayedJobsImpl implements DelayedJobs {
         fix: `Attach it at start, e.g. DelayedRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/delayed-records.`,
       });
     }
-    return this.attachMemory(name);
+    // Made by its first use, never started here: with job classes the start made it already.
+    return this._add(name, memoryDelayedStore(), {}, true).store;
   }
 
   findStore(name = DELAYED_DEFAULT_NAME): DelayedStore | undefined {
@@ -510,32 +535,26 @@ class DelayedJobsImpl implements DelayedJobs {
     }
   }
 
-  async start(
-    options: {
-      readonly isStartupComplete?: (() => boolean) | undefined;
-      readonly signal?: AbortSignal | undefined;
-      readonly container?: Container | undefined;
-    } = {},
-  ): Promise<void> {
+  async start(options: StartOptions = {}): Promise<void> {
     if (this._isStarted) {
       return;
     }
+    this._waiting = undefined;
     this._isOpened = true;
     const container = options.container ?? globalContainer;
     const jobs = container.classesBy(delayedJobDef);
     let entry = this._stores.get(DELAYED_DEFAULT_NAME);
     if (entry === undefined) {
       if (jobs.length === 0) {
+        // Nothing to start yet: a `main` attached from here on is started as it is attached. The
+        // signal of the hook is not kept; it belongs to the start that ended.
+        this._waiting = { isStartupComplete: options.isStartupComplete, container };
         return;
       }
       // Jobs without an attached store: a memory `main`, checked when it is made.
-      this.attachMemory();
-      entry = this._stores.get(DELAYED_DEFAULT_NAME);
+      entry = this._add(DELAYED_DEFAULT_NAME, memoryDelayedStore(), {}, true);
     } else if (entry.isMemory) {
       this._checkMemory(entry);
-    }
-    if (entry === undefined) {
-      return;
     }
     const store = entry.store;
     const signal = this._rounds.signal;
@@ -550,7 +569,7 @@ class DelayedJobsImpl implements DelayedJobs {
     ) {
       await store.applySchema();
     }
-    await this._open();
+    await this._open(true);
     options.signal?.throwIfAborted();
     if (signal.aborted) {
       return;
@@ -584,6 +603,7 @@ class DelayedJobsImpl implements DelayedJobs {
     this._rounds.abort(stopping);
     this._rounds = new AbortController();
     this._isStarted = false;
+    this._waiting = undefined;
     this._isStartupComplete = undefined;
     this._cancelNext?.();
     this._cancelNext = undefined;
@@ -611,6 +631,8 @@ class DelayedJobsImpl implements DelayedJobs {
     this._isOpened = false;
     this._isOpen = false;
     this._isStarted = false;
+    this._waiting = undefined;
+    this._lateStart = undefined;
     this._isStartupComplete = undefined;
     this._round = undefined;
     jobCatalog.clear();
@@ -947,7 +969,12 @@ class DelayedJobsImpl implements DelayedJobs {
    * yet is checked first: a process that never starts the runner has no start to fail at, so its
    * first use of the store checks.
    */
-  private async _open(): Promise<DelayedStore> {
+  private async _open(isStart = false): Promise<DelayedStore> {
+    if (!isStart && this._lateStart !== undefined) {
+      // A `main` attached after the start is being started: its table is made first, so the use
+      // waits. A failed start is logged there; the use then opens the store itself.
+      await this._lateStart;
+    }
     const store = this.getStore();
     const entry = this._stores.get(DELAYED_DEFAULT_NAME);
     if (entry?.isMemory === true && !entry.isChecked) {
@@ -966,6 +993,33 @@ class DelayedJobsImpl implements DelayedJobs {
       return { name: e.name, message: e.message };
     }
     return { name: typeof e, message: String(e) };
+  }
+
+  /**
+   * Starts the runner on a `main` attached after a `start` that found nothing to start, the way
+   * that start would have: its schema where the config says so, its open, the timer. What fails is
+   * logged as an error, never thrown into the caller of `attach()`; the next use of the store
+   * opens it, and the runner waits for the next `start`. A store of another name holds no jobs
+   * and is opened by nobody, before the start or after it.
+   */
+  private _startLate(entry: DelayedEntry): void {
+    const options = this._waiting;
+    if (entry.name !== DELAYED_DEFAULT_NAME || options === undefined) {
+      return;
+    }
+    const starting: Promise<void> = this.start(options)
+      .catch((e: unknown) => {
+        log.error('the delayed jobs of a store attached after the start could not start', e, {
+          store: entry.store.name,
+        });
+      })
+      .finally(() => {
+        if (this._lateStart === starting) {
+          this._lateStart = undefined;
+        }
+      });
+    this._lateStart = starting;
+    backgroundWork.defer(starting);
   }
 
   private _add(

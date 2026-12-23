@@ -145,6 +145,25 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   a job may be handed to a queue of leyyo/queue-mono instead when it is due (todo).
 - **Metrics**: `delayed_jobs_lag_seconds` (now minus `runAt` at the start), `delayed_jobs_total`
   by result (`ran`, `skipped`, `failed`, `parked`, `cancelled`).
+- **A `main` attached after the start** (record-39, built 2026-12-23). `DelayedHost.start`
+  (`serve`) starts nothing without a `main` and without a job class. Before, a `main` attached
+  after that was neither opened nor reported: its table was never made in `development` and
+  `test`, its first use opened it alone (or failed on the missing collection), and no runner ever
+  claimed its jobs. Now `delayedJobs` keeps the options of such a start and starts with them when
+  `main` is attached (`attach`, `attachMemory`): the schema where `DELAYED_SCHEMA_ON_START` /
+  `SCHEMA_ON_START` says so, the open, the timer, as the start does. A use of the store that comes
+  meanwhile waits for it, so it never opens before the table is made. What fails is logged as an
+  error (`the delayed jobs of a store attached after the start could not start`) and never thrown
+  into the caller of `attach()`: `serve` is the last stage, so no later hook could stop the start
+  on it; the next use opens the store, and the runner waits for the next start. The host's tick
+  asks `delayedJobs.isStarted`, and its drain stops such a runner too. Left as it is, on purpose:
+  the memory `main` a first use makes after the start is checked (prd.12) but starts no runner
+  (with job classes the start made it already; classes loaded later are the known limit of
+  record-39); a store of another name holds no jobs and is opened by nobody, early or late; the
+  drain budget (`drainNeeds`) is stated only by a start that found a store; with job classes and
+  no store the start makes the memory `main`, so a `main` attached later is refused
+  (`leyyo.delayed.name-taken`). The record and entity stores go through the record store of their
+  name and keep no connection of their own (delayed-t134 to delayed-t136).
 
 ## 5. Tied to records (`@leyyo/delayed-entity`)
 

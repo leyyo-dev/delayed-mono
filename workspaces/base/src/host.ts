@@ -34,7 +34,8 @@ const ROUND = 'leyyo.delayed';
  * startup succeeds and stops when the application drains: it aborts the running jobs' signals and
  * waits for them within the hook's budget (less a tenth, at most 1 s), with no limit on a direct
  * `stop()`. Without
- * a store and without a job class it starts nothing. It also puts the runner into the "scheduled"
+ * a store and without a job class it starts nothing; a `main` attached after that (while the
+ * application runs) is opened and its runner started as it is attached, and stopped at the drain. It also puts the runner into the "scheduled"
  * entry point of `@leyyo/core`: the round `leyyo.delayed` of `scheduledRounds`, added at bootstrap
  * and removed at shutdown, runs `delayedJobs.tick({ deadline })` at every tick of a platform cron
  * when the runner keeps no timer of its own (`DelayedSettings.isTimed: false`), from the start
@@ -47,6 +48,8 @@ export class DelayedHost {
   /** Whether the runner started and has not begun to drain: a tick runs jobs only then. */
   private static _canTick: (() => boolean) | undefined;
   private _needsStop = false;
+  /** Whether `start` ran and the drain has not: a `main` attached meanwhile has a runner to stop. */
+  private _isServed = false;
 
   /** Adds the round of delayed jobs to `scheduledRounds`, once. */
   @OnBootstrap()
@@ -81,17 +84,24 @@ export class DelayedHost {
       drainNeeds.need('delayed', DRAIN_MS);
     }
     call?.signal.throwIfAborted();
-    if (this._needsStop) {
-      DelayedHost._canTick = isStartupComplete ?? (() => true);
-    }
+    const isEarly = this._needsStop;
+    // A `main` attached after this hook starts the runner then (record-39): the tick asks it.
+    DelayedHost._canTick = () =>
+      (isEarly || delayedJobs.isStarted) && (isStartupComplete?.() ?? true);
+    this._isServed = true;
   }
 
   /** Stops the runner and waits for the running jobs. */
   @OnDrain({ timeoutMs: DRAIN_MS })
   async stop(call?: HookCall): Promise<void> {
-    if (!this._needsStop) {
+    // The runner of a `main` attached after the start is stopped too; before `start` ran, or
+    // without any store, there is nothing to stop.
+    if (!this._needsStop && !(this._isServed && delayedJobs.isConfigured)) {
+      this._isServed = false;
+      DelayedHost._canTick = undefined;
       return;
     }
+    this._isServed = false;
     this._needsStop = false;
     DelayedHost._canTick = undefined;
     await delayedJobs.stop(this._waitOf(call));
