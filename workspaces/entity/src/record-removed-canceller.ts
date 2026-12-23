@@ -1,6 +1,7 @@
 import { hub, logger } from '@leyyo/core';
 import { delayedJobs } from '@leyyo/delayed';
 import {
+  entities,
   entityEventCheck,
   entityNames,
   lookupSources,
@@ -20,6 +21,13 @@ const log = logger.named('leyyo.delayed.entity.RecordRemovedCanceller');
  * It needs the topic `{entity}.record-removed` of every entity this service keeps or reads
  * (`lookupSources`), also of those added after `start`, from the hub of `@leyyo/core` (mode `shared`:
  * one pod of the service takes each event); without a broker the outbox relay hands it the events.
+ *
+ * A repository writes `record-removed` only when something reads it, so from `start` to `stop` the
+ * canceller declares itself a reader of every followed entity that has a repository in this
+ * service (`entities.$leyyo.needLifecycle`), also of a repository made later; a handler that was
+ * not started declares nothing and hears nothing. The entities another service writes are out of
+ * its reach: that service declares the reader (`entities.hook({ lifecycle: { events:
+ * ['record-removed'] } }, { models })`).
  * ```ts
  * const canceller = new RecordRemovedCanceller();
  * await canceller.start(); // e.g. in @OnReady
@@ -30,6 +38,8 @@ const log = logger.named('leyyo.delayed.entity.RecordRemovedCanceller');
 export class RecordRemovedCanceller implements OutboxHandler {
   /** The needs of the hub, by topic. */
   private readonly _needs = new Map<string, () => void>();
+  /** The declared readers of `record-removed`, by entity: what drops each. */
+  private readonly _readers = new Map<string, () => void>();
   private _isStarted = false;
   private _stopAdded: (() => void) | undefined;
 
@@ -51,7 +61,7 @@ export class RecordRemovedCanceller implements OutboxHandler {
     await hub.whenSynced();
   }
 
-  /** Drops every need. */
+  /** Drops every need, and every declared reader. */
   async stop(): Promise<void> {
     this._isStarted = false;
     this._stopAdded?.();
@@ -60,6 +70,10 @@ export class RecordRemovedCanceller implements OutboxHandler {
       drop();
     }
     this._needs.clear();
+    for (const drop of this._readers.values()) {
+      drop();
+    }
+    this._readers.clear();
     await hub.whenSynced();
   }
 
@@ -87,9 +101,19 @@ export class RecordRemovedCanceller implements OutboxHandler {
     }
   }
 
-  /** Needs the remove topic of every entity not needed yet. */
+  /**
+   * Needs the remove topic of every entity not needed yet, and declares the reader of those with
+   * a repository here: asked again at every source added, so an entity first known by its remote
+   * is declared once its repository is made.
+   */
   private _follow(): void {
     for (const entity of lookupSources.entities()) {
+      if (!this._readers.has(entity) && lookupSources.find(entity)?.isLocal === true) {
+        this._readers.set(
+          entity,
+          entities.$leyyo.needLifecycle(entity, { events: ['record-removed'] }),
+        );
+      }
       const topic = entityNames.eventTopic(entity, 'record-removed');
       if (!this._needs.has(topic)) {
         this._needs.set(

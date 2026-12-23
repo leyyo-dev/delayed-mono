@@ -115,6 +115,19 @@ EntityOutbox.create()
   .attach(); // @leyyo/entity/outbox
 ```
 
+A repository of `@leyyo/entity` writes `{entity}.record-removed` only when something reads it. From
+`start` to `stop` the canceller declares itself the reader of every followed entity that has a
+repository in this service, also of a repository made after `start`; nothing is to be set for it.
+A canceller that is only handed to the relay and never started declares nothing, so no event is
+written for it. A record another service writes (tied through its `@Remote`) is out of its reach:
+that service declares the reader where it is set up, else its removes leave no event and the jobs
+wait for their time:
+
+```ts
+// in the service that writes the records
+entities.hook({ lifecycle: { events: ['record-removed'] } }, { models: [Invoice] });
+```
+
 Each job keeps the references of its records (`refsOf`, `recordTies.refOf`:
 `{entity}|{isolation}|{id}`), and its store finds the jobs of a reference (`findByRef`: the collection
 `leyyo_delayed_job_refs` of `@leyyo/delayed-records`).

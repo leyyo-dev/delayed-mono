@@ -25,7 +25,7 @@ import {
   type Repo,
 } from '@leyyo/entity';
 import { EntityOutbox } from '@leyyo/entity/outbox';
-import { outboxes } from '@leyyo/outbox';
+import { outboxes, outboxTargets } from '@leyyo/outbox';
 import { recordStores } from '@leyyo/record';
 import { drainOutbox, repoOf } from '@leyyo/entity/testing';
 import { MemoryRecordStore } from '@leyyo/record/testing';
@@ -40,6 +40,13 @@ class Invoice {
 
 @Entity('test.billing.Unkept')
 class Unkept {
+  @Field('leyyo.core.PlainText')
+  id!: string;
+}
+
+/** An entity whose repository is made after the canceller started. */
+@Entity('test.billing.Receipt')
+class Receipt {
   @Field('leyyo.core.PlainText')
   id!: string;
 }
@@ -275,11 +282,15 @@ describe('jobs tied to records', () => {
     const trashed = await invoice();
     const gone = await remind({ records: [recordTies.of(Invoice, removed)] });
     const kept = await remind({ records: [recordTies.of(Invoice, trashed)] });
+    const canceller = new RecordRemovedCanceller();
+    await canceller.start();
     const relay = EntityOutbox.create()
-      .configure({ handlers: [new RecordRemovedCanceller()] })
+      .configure({ handlers: [canceller] })
       .attach();
-    onTestFinished(() => {
+    onTestFinished(async () => {
+      await canceller.stop();
       outboxes.$testReset();
+      outboxTargets.$testReset();
     });
     await drainOutbox(relay);
     await invoices.remove(removed);
@@ -287,6 +298,38 @@ describe('jobs tied to records', () => {
     await drainOutbox(relay);
     assert.equal(await delayedJobs.find(gone.id), undefined);
     assert.notEqual(await delayedJobs.find(kept.id), undefined);
+  });
+
+  test('[delayed-t129] the started canceller is the reader of record-removed: also of a repository made after start, of nothing else, and of nothing after stop', async () => {
+    const canceller = new RecordRemovedCanceller();
+    await canceller.start();
+    const relay = EntityOutbox.create()
+      .configure({ handlers: [canceller] })
+      .attach();
+    onTestFinished(async () => {
+      await canceller.stop();
+      outboxes.$testReset();
+      outboxTargets.$testReset();
+    });
+    // No other reader: without the canceller's declaration no write leaves a lifecycle event.
+    const receipts = repoOf(Receipt, { collection: 'receipts', ids: 'given' });
+    assert.equal(receipts.hasLifecycle('record-removed'), true);
+    assert.equal(receipts.hasLifecycle('record-trashed'), false);
+    assert.equal(receipts.hasLifecycle('record-created'), false);
+    await receipts.insert({ id: 'rc-1' });
+    const scheduled = await remind({ records: [recordTies.of(Receipt, 'rc-1')] });
+    await receipts.remove('rc-1');
+    await drainOutbox(relay);
+    assert.equal(await delayedJobs.find(scheduled.id), undefined);
+    // Stopped: the reader is dropped, a remove leaves no event and the job waits for its time.
+    await canceller.stop();
+    assert.equal(receipts.hasLifecycle('record-removed'), false);
+    assert.equal(invoices.hasLifecycle('record-removed'), false);
+    await receipts.insert({ id: 'rc-2' });
+    const waiting = await remind({ records: [recordTies.of(Receipt, 'rc-2')] });
+    await receipts.remove('rc-2');
+    await drainOutbox(relay);
+    assert.notEqual(await delayedJobs.find(waiting.id), undefined);
   });
 });
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17 (2026-12-23)
+
+declare the lifecycle events this package reads (prd.11)
+
 ## 0.1.16 (2026-12-15)
 
 Job isolation from entityContext.isolationValues(); test on EntityOutbox (entity-713)

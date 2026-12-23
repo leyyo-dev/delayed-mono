@@ -204,6 +204,20 @@ A job keeps the references of its records (`refs`, from `refsOf` of its class; `
 `shared`, or the outbox relay) and cancels them with `delayedJobs.cancelByRef`. Optional: the check
 before `run` skips them anyway; it only saves the room they take. A trashed record keeps its jobs.
 
+**The canceller declares its reader (2026-12-23).** Since `@leyyo/entity` 2.0.129 a write leaves a
+lifecycle event only when something reads it, and a relay handler or a hub need is not known to the
+repository. So `_follow` declares `record-removed` with `entities.$leyyo.needLifecycle(fqn, {
+events: ['record-removed'] })` for every followed entity whose lookup source is local
+(`lookupSources.find(fqn)?.isLocal`), and `stop` drops them. The need is kept by FQN and asked at
+every write, so it does not depend on the repository existing; it is still declared only for a
+local repository, and `_follow` runs again at every source added (`lookupSources.onAdded` fires for
+every repository made), so an entity first known by its remote is declared once its repository is
+made (delayed-t129, and delayed-t70 now starts the canceller). Decided by the session that did the
+work, not by the user: the declaration is tied to `start`, so a canceller only handed to the relay
+declares nothing (before, such a handler still got the events every write left). The writer in
+another service cannot be reached from here: its application declares
+`entities.hook({ lifecycle: { events: ['record-removed'] } }, { models })`.
+
 ## 10. The tenant of a job (review 2, common-1594, 2026-12-02)
 
 A job runs in a round of the runner, where no call carries the tenant. Before, a package that
