@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.10 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 2.0.9 (2026-12-11)
 
 delayed: stores on the store convention
