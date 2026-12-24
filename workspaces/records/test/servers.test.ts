@@ -18,6 +18,7 @@ import { SqlPostgres } from '@leyyo/sql-postgres';
 import { delayedStoreSuite } from '@leyyo/delayed-testing';
 import type { RecordsDelayedStore } from '@leyyo/delayed-records';
 import { recordsDelayedStore } from '../src/records-delayed-store.ts';
+import { lateAttachTest } from './late-attach.ts';
 import { schemaRaceTest } from './schema-race.ts';
 import { vitestKit } from '@leyyo/test/vitest';
 
@@ -87,6 +88,10 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
     return store;
   };
   schemaRaceTest(name, () => Promise.resolve(schemaRace));
+  // A place of its own, without the collections.
+  lateAttachTest(name, () =>
+    create(`delayed_late_${String(process.pid)}_${String(Date.now() % 1_000_000)}`),
+  );
 
   describe(`records on ${name}`, () => {
     delayedStoreSuite(name, opened);

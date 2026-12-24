@@ -1,12 +1,23 @@
 import { afterEach, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, logger, ServiceUnavailableError, testResets } from '@leyyo/core';
+import {
+  config,
+  Container,
+  defineUnit,
+  Fqn,
+  logger,
+  ServiceUnavailableError,
+  settings,
+  testResets,
+} from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import {
   BaseDelayedJob,
   DelayedHost,
   DelayedJob,
   delayedJobs,
+  DelayedSettings,
+  type DelayedJobRecord,
   type DelayedStore,
 } from '@leyyo/delayed';
 import { memoryDelayedStore } from '@leyyo/delayed/testing';
@@ -18,6 +29,7 @@ beforeEach(() => {
 afterEach(async () => {
   await delayedJobs.stop();
   await testResets.$testRun();
+  settings.$testReset();
   config.$testReset();
 });
 
@@ -67,7 +79,7 @@ describe('a store of delayed jobs attached after the start (record-39)', () => {
     assert.equal(delayedJobs.isStarted, false);
   });
 
-  test('[delayed-t135] a main attached while the application runs that cannot open is logged as an error, never thrown into the attach; its next use opens it', async () => {
+  test('[delayed-t135] a main attached while the application runs that cannot open is logged as an error, never thrown into the attach; its next use starts the runner again', async () => {
     const lifecycle = testTool.lifecycle([DelayedHost]);
     await lifecycle.start();
     const lines = logger.$testCapture();
@@ -84,7 +96,8 @@ describe('a store of delayed jobs attached after the start (record-39)', () => {
       assert.equal(delayedJobs.isStarted, false);
       late.failure = undefined;
       assert.equal(await delayedJobs.find('none'), undefined);
-      assert.deepEqual(late.calls, ['applySchema', 'open', 'open']);
+      assert.deepEqual(late.calls, ['applySchema', 'open', 'applySchema', 'open']);
+      assert.equal(delayedJobs.isStarted, true);
     } finally {
       await lifecycle.stop();
     }
@@ -181,5 +194,71 @@ describe('a store of delayed jobs attached after the start (record-39)', () => {
     assert.equal(delayedJobs.isConfigured, true);
     assert.equal(delayedJobs.isStarted, false);
     assert.equal(infra.needs.has('delayed'), false);
+  });
+
+  test('[delayed-t140] a due job of a class loaded after the start runs: its unit is loaded when the job is due, a failed load is tried again; a class the runner cannot see is refused with leyyo.delayed.unknown-job and parked', async () => {
+    settings.get(DelayedSettings);
+    settings.$testSet(DelayedSettings, { isTimed: false, retryMs: 0 });
+    const store = memoryDelayedStore();
+    delayedJobs.attach('main', store);
+    const now = new Date();
+    const add = (id: string, job: string): Promise<unknown> => {
+      const at = now.toISOString();
+      const record: DelayedJobRecord = {
+        id,
+        job,
+        data: null,
+        runAt: at,
+        createdAt: at,
+        attempt: 0,
+      };
+      return store.add(record, 'keep', now);
+    };
+    await delayedJobs.start({ container: new Container({ classes: [] }) });
+    const lines = logger.$testCapture();
+    const ran: string[] = [];
+    let loads = 0;
+    defineUnit('test.delayed.late', {
+      entries: {
+        'test.delayed.LateUnitJob': () => {
+          if (++loads === 1) {
+            return Promise.reject(new ServiceUnavailableError({ file: 'late-unit.job.ts' }));
+          }
+          @Fqn('test.delayed.LateUnitJob')
+          @DelayedJob()
+          class LateUnitJob extends BaseDelayedJob {
+            override run(): Promise<void> {
+              ran.push('unit');
+              return Promise.resolve();
+            }
+          }
+          return Promise.resolve({ LateUnitJob });
+        },
+      },
+    });
+    await add('of-unit', 'test.delayed.LateUnitJob');
+    const due = (ms: number): Date => new Date(now.getTime() + ms);
+    assert.equal((await delayedJobs.runDue(due(1000))).failed, 1);
+    assert.equal((await delayedJobs.runDue(due(60_000))).ran, 1);
+    assert.deepEqual(ran, ['unit']);
+
+    // Loaded in the process, listed by no unit, unknown to the container of the runner.
+    @Fqn('test.delayed.StrayJob')
+    @DelayedJob()
+    class StrayJob extends BaseDelayedJob {
+      override run(): Promise<void> {
+        ran.push('stray');
+        return Promise.resolve();
+      }
+    }
+    await add('stray', 'test.delayed.StrayJob');
+    assert.equal((await delayedJobs.runDue(due(120_000))).parked, 1);
+    assert.match((await store.find('stray'))?.lastError?.message ?? '', /does not see it/);
+    assert.ok(lines.some((l) => JSON.stringify(l).includes('leyyo.delayed.unknown-job')));
+    // It waits parked, not dropped: once the class is known, a reschedule runs it.
+    await delayedJobs.schedule(StrayJob, { delayMs: 3_600_000, data: null });
+    await delayedJobs.reschedule('stray', { delayMs: 0 });
+    assert.equal((await delayedJobs.runDue(due(180_000))).ran, 1);
+    assert.deepEqual(ran, ['unit', 'stray']);
   });
 });

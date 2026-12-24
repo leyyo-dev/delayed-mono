@@ -20,6 +20,7 @@ import {
 import { recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
 import { recordsDelayedStore } from '../src/records-delayed-store.ts';
+import { lateAttachTest } from './late-attach.ts';
 import { schemaRaceTest } from './schema-race.ts';
 
 let count = 0;
@@ -256,4 +257,11 @@ describe('DelayedRecords', () => {
       testMatch.error({ code: 'leyyo.delayed.name-taken' }),
     );
   });
+});
+
+lateAttachTest('memory', async () => {
+  // Strict, so a collection nobody made fails as on a database.
+  const store = MemoryRecordStore.create('delayed-late').strictSchema(true).attach();
+  await store.connect();
+  return { store, dispose: () => store.close() };
 });

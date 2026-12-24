@@ -1,4 +1,5 @@
 import {
+  catalog,
   compileHandler,
   container as globalContainer,
   DeveloperError,
@@ -31,6 +32,16 @@ export interface JobCatalog {
    * the runner started with (`use`; the global one before), never of the whole process.
    */
   findByName(id: string): KnownJob | undefined;
+  /**
+   * A job whose class is not loaded yet, by its FQN: the unit that lists it (`defineUnit`, a
+   * `lazyEntry`; `catalog` of `@leyyo/core`) is loaded into the runner's container. `undefined`
+   * when no unit lists it.
+   * @throws {unknown} the errors of the unit's load, `leyyo.delayed.not-a-job`,
+   * `leyyo.delayed.duplicate-job`.
+   */
+  load(id: string): Promise<KnownJob | undefined>;
+  /** Whether a job class of the FQN is loaded in the process, of whatever container. */
+  isLoaded(id: string): boolean;
   /** The container whose job classes `findByName` looks among; the runner's start sets it. */
   use(container: Container): void;
   /** The FQNs of the compiled jobs. */
@@ -105,6 +116,19 @@ class JobCatalogImpl implements JobCatalog {
       .classesBy(delayedJobDef)
       .find((i) => nameOf(i) === id);
     return cls === undefined ? undefined : this.know(cls);
+  }
+
+  async load(id: string): Promise<KnownJob | undefined> {
+    const unit = catalog.unitOf(id);
+    if (unit === undefined) {
+      return undefined;
+    }
+    await unit.load({ container: this._container ?? globalContainer });
+    return this.findByName(id);
+  }
+
+  isLoaded(id: string): boolean {
+    return registry.classesBy(delayedJobDef).some((i) => nameOf(i) === id);
   }
 }
 

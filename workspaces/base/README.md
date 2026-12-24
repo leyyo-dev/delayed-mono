@@ -168,7 +168,10 @@ only under its token, so a pod whose claim was taken writes nothing. Before `run
 doubles from `retryMs` up to 5 minutes; after `maxAttempts` the job is parked and logged as an error.
 A try that fails with the caller's own error (a 4xx but 408, 409 and 429: a wrong message, a
 validation error) parks the job at once, since no later try mends it. A job of a class this
-process does not know is parked at once. The runner knows the `@DelayedJob` classes of the
+process does not know is parked at once, with the developer error `leyyo.delayed.unknown-job` in the
+log. A class that a unit lists (`defineUnit('app.jobs', { entries: { 'velo.InvoiceJob': () =>
+import('./invoice.job.ts') } })`) is loaded when its first job is due; a load that fails counts as a
+failed try (delayed-t140). The runner knows the `@DelayedJob` classes of the
 application's container (`containerOf` of `DelayedHost`; `delayedJobs.start({ container })`),
 not every job class loaded in the process, as the HTTP server mounts its controllers
 (delayed-t128).

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.11 (2026-12-24)
+
+delayed: a job whose class is loaded late runs or is parked with its reason; the runner starts again after a failed late start (record-39)
+
 ## 2.0.10 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

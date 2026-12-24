@@ -213,7 +213,8 @@ export interface DelayedJobs {
 interface TryAttempt {
   readonly store: DelayedStore;
   readonly record: DelayedJobRecord;
-  readonly known: KnownJob;
+  /** The job; one whose class could not be loaded has its FQN and no options. */
+  readonly known: Pick<KnownJob, 'id' | 'options'>;
   /** The token of the claim. */
   readonly owner: string;
   /** The try, 1 for the first one. */
@@ -286,7 +287,8 @@ class DelayedJobsImpl implements DelayedJobs {
   private _isStarted = false;
   /**
    * The options of a `start` that found neither a `main` nor a job class and started nothing: a
-   * `main` attached since is started with them (record-39). Forgotten by `stop`.
+   * `main` attached since is started with them (record-39). Kept when that late start failed, so
+   * the next use of the store starts the runner again. Forgotten by `stop`.
    */
   private _waiting: StartOptions | undefined;
   /** The start of a `main` attached after `start`, while it runs: a use of the store waits for it. */
@@ -701,20 +703,28 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     // The claim raised `attempt`: this try counts before it runs.
     const attempt = record.attempt;
-    const known = jobCatalog.findByName(record.job);
+    let known = jobCatalog.findByName(record.job);
     if (known === undefined) {
-      // A job of a version of the code that is gone or not deployed yet: parked, never spun.
-      const error = {
-        name: 'DeveloperError',
-        message: `No @DelayedJob class is known as ${record.job} in this process`,
-      };
-      log.error('a delayed job of an unknown class was parked', {
-        job: record.job,
-        jobId: record.id,
-      });
-      await store.park(record.id, owner, clock(), { attempt, lastError: error });
-      this._finished(record, attempt, { outcome: 'parked', error });
-      return 'parked';
+      try {
+        // A class of a unit not loaded yet: due now, so its unit is loaded now (record-39).
+        known = await jobCatalog.load(record.job);
+      } catch (e) {
+        if (stopped()) {
+          return this._releaseUnstarted(store, record, owner);
+        }
+        log.warn('the class of a delayed job could not be loaded', e, {
+          job: record.job,
+          jobId: record.id,
+        });
+        const failed = { id: record.job, options: {} };
+        return this._write(
+          { store, record, known: failed, owner, number: attempt, at: clock() },
+          { outcome: 'failed', error: this._errorOf(e) },
+        );
+      }
+    }
+    if (known === undefined) {
+      return this._parkUnknown(store, record, owner, clock());
     }
     const options = settings.get(DelayedSettings);
     const maxAttempts = Math.max(1, known.options.maxAttempts ?? options.maxAttempts);
@@ -945,6 +955,41 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   /**
+   * Parks a job no class of the runner's container runs and no unit brings: a version of the code
+   * that is gone or not deployed yet, or a class the application does not see. Never spun.
+   */
+  private async _parkUnknown(
+    store: DelayedStore,
+    record: DelayedJobRecord,
+    owner: string,
+    at: Date,
+  ): Promise<DelayedJobOutcome> {
+    const { job, id: jobId, attempt } = record;
+    const isLoaded = jobCatalog.isLoaded(job);
+    const refused = new DeveloperError(
+      'leyyo.delayed.unknown-job',
+      isLoaded
+        ? `The @DelayedJob class ${job} is loaded, but the container of the runner does not see it`
+        : `No @DelayedJob class is known as ${job} in this process`,
+      {
+        job,
+        jobId,
+        hint: isLoaded
+          ? 'The runner runs the job classes of its application (containerOf of DelayedHost), not every class of the process.'
+          : 'The runner knows the job classes that are loaded, and those a unit lists; the class was removed, renamed, not deployed yet, or is in a module that nothing imported before the job was due.',
+        fix: isLoaded
+          ? `Add the class to the classes of the application's container, then wait again: await delayedJobs.reschedule('${jobId}', { delayMs: 0 }).`
+          : `Import its module at startup, or list it in a unit so it loads when it is due: defineUnit('app.jobs', { entries: { '${job}': () => import('./the-job.ts') } }). Then wait again: await delayedJobs.reschedule('${jobId}', { delayMs: 0 }).`,
+      },
+    );
+    log.error('a delayed job of an unknown class was parked', refused, { job, jobId });
+    const error = this._errorOf(refused);
+    await store.park(jobId, owner, at, { attempt, lastError: error });
+    this._finished(record, attempt, { outcome: 'parked', error });
+    return 'parked';
+  }
+
+  /**
    * Parks a job that keeps isolation values in a process without `useIsolation`: run here, it
    * would read and write as no tenant.
    */
@@ -985,6 +1030,11 @@ class DelayedJobsImpl implements DelayedJobs {
    * first use of the store checks.
    */
   private async _open(isStart = false): Promise<DelayedStore> {
+    const attached = this._stores.get(DELAYED_DEFAULT_NAME);
+    if (!isStart && this._lateStart === undefined && attached !== undefined) {
+      // Only after a late start that failed: a job kept now would wait for a runner for ever.
+      this._startLate(attached);
+    }
     if (!isStart && this._lateStart !== undefined) {
       // A `main` attached after the start is being started: its table is made first, so the use
       // waits. A failed start is logged there; the use then opens the store itself.
@@ -1019,7 +1069,7 @@ class DelayedJobsImpl implements DelayedJobs {
    * or the memory one a first use made), the way
    * that start would have: its schema where the config says so, its open, the timer. What fails is
    * logged as an error, never thrown into the caller of `attach()`; the next use of the store
-   * opens it, and the runner waits for the next `start`. A store of another name holds no jobs
+   * starts it again. A store of another name holds no jobs
    * (no job class names a store; `schedule` and the runner read `main`), so nobody opens it,
    * before the start or after it: who takes it with `getStore(name)` opens it.
    */
@@ -1028,8 +1078,13 @@ class DelayedJobsImpl implements DelayedJobs {
     if (entry.name !== DELAYED_DEFAULT_NAME || options === undefined) {
       return;
     }
+    const rounds = this._rounds;
     const starting: Promise<void> = this.start(options)
       .catch((e: unknown) => {
+        if (this._rounds === rounds) {
+          // Not stopped meanwhile: the next use tries again.
+          this._waiting = options;
+        }
         log.error('the delayed jobs of a store attached after the start could not start', e, {
           store: entry.store.name,
         });

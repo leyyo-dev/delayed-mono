@@ -155,7 +155,7 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   meanwhile waits for it, so it never opens before the table is made. What fails is logged as an
   error (`the delayed jobs of a store attached after the start could not start`) and never thrown
   into the caller of `attach()`: `serve` is the last stage, so no later hook could stop the start
-  on it; the next use opens the store, and the runner waits for the next start. The host's tick
+  on it; the next use starts the runner again (since 2026-12-24). The host's tick
   asks `delayedJobs.isStarted`, and its drain stops such a runner too. With job classes and no store
   the start makes the memory `main`, so a `main` attached later is refused
   (`leyyo.delayed.name-taken`). The record and entity stores go through the record store of their
@@ -181,8 +181,20 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
     only for the code that takes it with `delayedJobs.getStore(name)` and drives it by hand, and
     that code opens it; the host opening it would connect to a store nothing of leyyo reads. Its
     schema is still made by the deploy step (`applySchema` covers every durable store).
-  - Still open: `@DelayedJob` classes loaded after the start are not known to the runner's
-    container (a job of such a class runs only once `schedule` compiled it in this pod).
+  - _A late start that failed_ (decided by proposal (2026-12-24)). The next use of the store
+    opened it and scheduled into it, but no runner ever started in the pod, so the job waited with
+    nothing more in the log. The options of the start are kept on a failure, and the next use
+    (`schedule`, `find`, ...) starts the runner again, without a timer (delayed-t135, delayed-t141).
+- **A job class loaded after the start** (record-39, decided by proposal (2026-12-24)). The runner
+  asks its container at every claim, so a class loaded later is found once its module is
+  imported: the global container sees every class, one with `classes` of its own those a unit
+  brings. What was left is a due job whose class nobody imported yet. When a unit of `@leyyo/core`
+  lists its FQN (`defineUnit`, `catalog.unitOf`), the runner loads the unit into its container and
+  runs the job; a failed load is a failed try (tried again, parked after the last one). Without a
+  unit the job is parked at once, as before, now with the developer error
+  `leyyo.delayed.unknown-job`, which says whether the class is missing in the process or only
+  unseen by the runner's container, and how to let the job wait again. Never put back to wait
+  silently: a class that was removed would spin for ever (delayed-t140).
 
 ## 5. Tied to records (`@leyyo/delayed-entity`)
 
