@@ -1,5 +1,5 @@
 import { DeveloperError, getFqn, logger, type AnyClass } from '@leyyo/core';
-import { lookupSources, repositories, type EntityIsolation } from '@leyyo/entity';
+import { entityContext, lookupSources, repositories, type EntityIsolation } from '@leyyo/entity';
 import type { RecordSkipReason } from './record-skip-reason.ts';
 import type { SkipWhen } from './skip-when.ts';
 
@@ -30,6 +30,7 @@ export interface TiedJobData {
 
 /** What `recordTies.of` takes besides the class and the id. */
 export interface TieOptions extends TieExpectation {
+  /** The isolation values of the record; those of the call without it, for an isolated entity. */
   readonly isolation?: EntityIsolation;
 }
 
@@ -102,10 +103,11 @@ class RecordTiesImpl implements RecordTies {
         fix: "recordTies.of('crm.Customer', id, { field: 'status', values: ['active'] }), with a field of the ref.",
       });
     }
+    const isolation = this._isolationOf(fqn, id, options.isolation);
     return {
       entity: fqn,
       id,
-      ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
+      ...(isolation === undefined ? {} : { isolation }),
       ...(options.revision === undefined ? {} : { revision: options.revision }),
       ...(options.field === undefined ? {} : { field: options.field, values: options.values }),
     };
@@ -118,7 +120,7 @@ class RecordTiesImpl implements RecordTies {
   }): string {
     const isolation = Object.entries(record.isolation ?? {})
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, value]) => `${name}=${value}`)
+      .map(([name, value]) => `${this._escaped(name)}=${this._escaped(value)}`)
       .join(',');
     return `${record.entity}|${isolation}|${record.id}`;
   }
@@ -155,7 +157,8 @@ class RecordTiesImpl implements RecordTies {
     if (repo === undefined) {
       return this._checkRemote(tie);
     }
-    const isolation = tie.isolation ?? {};
+    // A tie kept before ties took the values of their call has none: those of its job then.
+    const isolation = this._isolationOf(tie.entity, tie.id, tie.isolation) ?? {};
     const state = await repo.stateIn(isolation, tie.id);
     if (state === undefined) {
       return 'record-removed';
@@ -200,6 +203,40 @@ class RecordTiesImpl implements RecordTies {
       return 'record-moved-on';
     }
     return undefined;
+  }
+
+  /**
+   * The isolation values of a record: those given, the rest from the call.
+   * @throws {DeveloperError} `leyyo.delayed.entity.invalid-tie` when an entity this service keeps
+   * needs a value that neither has: no record would be found, as if it were removed.
+   */
+  private _isolationOf(
+    entity: string,
+    id: string,
+    given: EntityIsolation | undefined,
+  ): EntityIsolation | undefined {
+    const names = repositories.findByFqn(entity)?.definition.isolation ?? [];
+    if (names.every((n) => this._hasValue(given, n))) {
+      return given;
+    }
+    const isolation = { ...entityContext.isolationValues(), ...given };
+    const missing = names.filter((n) => !this._hasValue(isolation, n));
+    if (missing.length > 0) {
+      throw this._invalidTie(entity, id, 'A tie to an isolated entity needs its isolation values', {
+        hint: `The records of the entity are kept per ${names.join(', ')}; missing here: ${missing.join(', ')}.`,
+        fix: "Make the tie in a call of the tenant, or give the values: recordTies.of(Ledger, id, { isolation: { tenant: 'acme' } }).",
+      });
+    }
+    return Object.fromEntries(names.map((n) => [n, isolation[n] ?? '']));
+  }
+
+  private _hasValue(isolation: EntityIsolation | undefined, name: string): boolean {
+    return (isolation?.[name] ?? '') !== '';
+  }
+
+  /** A part of a reference without its separators, so no two records share one. */
+  private _escaped(part: string): string {
+    return part.replace(/[%|,=]/g, encodeURIComponent);
   }
 
   /** The FQN of an entity class (`@Entity`), or the FQN given. */

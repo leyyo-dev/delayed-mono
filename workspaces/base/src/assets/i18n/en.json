@@ -24,6 +24,7 @@
     "DelayedJobNotFoundError": "Delayed job {{id}} was not found",
     "DelayedJobLostError": "Delayed job {{id}} started {{attempt}} tries that ended without a result",
     "DelayedJobRunningError": "Delayed job {{id}} is running and cannot be changed",
+    "DelayedStoreTimeoutError": "The store {{store}} of the delayed jobs did not answer {{op}} in {{timeoutMs}} ms",
     "InvalidRunAtError": "runAt is not an ISO 8601 time with a zone: {{value}}"
   }
 }

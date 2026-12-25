@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches, and can be tied to records",
   "keywords": [
     "leyyo",

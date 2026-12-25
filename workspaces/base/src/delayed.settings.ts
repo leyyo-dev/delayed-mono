@@ -38,4 +38,11 @@ export class DelayedSettings {
    */
   @Field('leyyo.core.Integer')
   retryMs = 1000;
+  /**
+   * The longest a call of the store may take, in milliseconds; `0` for no limit. A call past it
+   * fails with `DelayedStoreTimeoutError` and the runner goes on with its next round. Keep it well
+   * under `leaseMs`, so a claim whose renewal hangs is still renewed in time.
+   */
+  @Field('leyyo.core.Integer')
+  storeTimeoutMs = 15_000;
 }

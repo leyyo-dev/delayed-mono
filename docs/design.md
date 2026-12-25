@@ -195,6 +195,19 @@ await delayedJobs.cancel(id); // 'done', 'running' or 'missing'
   `leyyo.delayed.unknown-job`, which says whether the class is missing in the process or only
   unseen by the runner's container, and how to let the job wait again. Never put back to wait
   silently: a class that was removed would spin for ever (delayed-t140).
+- **A round does not wait for its slow jobs** (delayed-mono-base-1, 2026-12-25). It waits `intervalMs`
+  for them, so the counts and failures of quick jobs are still its own; the rest go on in their places,
+  which all timed rounds share. ⚠ A default time limit for a job (`jobTimeoutMs`) is open for the
+  user: it would fail long jobs that work today.
+- **The end of a job is written again** (2026-12-25). A blip of the store after the handler ended ran
+  the job a second time; its write is now tried again while the claim is held. An outage longer than
+  that still runs it again: delivery stays at least once.
+- **A store that does not answer** (delayed-mono-base-7, 2026-12-24). Every call on the jobs of the
+  store ends within `storeTimeoutMs` (15 s, a setting: `store-limit.ts` wraps the store once, so no
+  store has to do it), since one half-open connection held the round, and the next round is planned
+  only when it ends. Failing rounds wait longer (`intervalMs` doubled up to 30 s) and warn once, and
+  the health check `delayed` is `DOWN` meanwhile (delayed-t142 to delayed-t146). The limit gives up
+  waiting, it does not free the connection: that is the driver's (TCP keepalive, a query timeout).
 
 ## 5. Tied to records (`@leyyo/delayed-entity`)
 
@@ -314,6 +327,9 @@ the tenant of whatever call ran the round.
   before the release has the old id: a schedule after it adds a second job (the check before `run`
   of a tied job skips the stale one; the timeouts of `@leyyo/flow-entity` carry the tenant in their
   key already).
+- Neither the data nor the key of a job without values can name a tenant (delayed-mono-base-2,
+  2026-12-25): data shaped like the wrapper is wrapped without values, and a key that could read as
+  `key#name=value` gets a `#` at its end before it is hashed. Every other id stays as it was.
 - A pod without `useIsolation` that claims a job with values parks it (`DeveloperError`, logged)
   instead of running it as no tenant; it is a setup mistake of that pod, and `reschedule` lets the
   job wait again.

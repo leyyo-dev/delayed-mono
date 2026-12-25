@@ -36,7 +36,10 @@ export interface JobIsolation {
   readonly isAttached: boolean;
   /** The isolation values of the active call; `undefined` without any or without one attached. */
   capture(): Readonly<Record<string, string>> | undefined;
-  /** The data a store keeps: the data as it is without isolation values, else wrapped with them. */
+  /**
+   * The data a store keeps: wrapped with the isolation values, else as it is. Data that itself
+   * looks wrapped is wrapped without values, so it is never taken for a tenant's.
+   */
   wrap(data: unknown, isolation: Readonly<Record<string, string>> | undefined): unknown;
   /** The data and the isolation values of the data a store kept. */
   unwrap(kept: unknown): UnwrappedData;
@@ -68,19 +71,18 @@ class JobIsolationImpl implements JobIsolation {
   }
 
   wrap(data: unknown, isolation: Readonly<Record<string, string>> | undefined): unknown {
-    return isolation === undefined ? data : { [WRAPPER]: { isolation, data } };
+    return isolation === undefined && this._innerOf(data) === undefined
+      ? data
+      : { [WRAPPER]: { isolation: isolation ?? {}, data } };
   }
 
   unwrap(kept: unknown): UnwrappedData {
-    const inner =
-      this._isRecord(kept) && Object.keys(kept).length === 1 ? kept[WRAPPER] : undefined;
-    if (!this._isRecord(inner) || !this._isRecord(inner['isolation']) || !('data' in inner)) {
+    const inner = this._innerOf(kept);
+    if (inner === undefined) {
       return { data: kept, isolation: undefined };
     }
-    return {
-      data: inner['data'],
-      isolation: inner['isolation'] as Readonly<Record<string, string>>,
-    };
+    const { data, isolation } = inner;
+    return { data, isolation: Object.keys(isolation).length === 0 ? undefined : isolation };
   }
 
   keyOf(isolation: Readonly<Record<string, string>> | undefined): string {
@@ -101,6 +103,20 @@ class JobIsolationImpl implements JobIsolation {
 
   $testReset(): void {
     this._isolation = undefined;
+  }
+
+  /** What a wrapper holds; `undefined` for data that is none. */
+  private _innerOf(
+    kept: unknown,
+  ): { data: unknown; isolation: Readonly<Record<string, string>> } | undefined {
+    const inner =
+      this._isRecord(kept) && Object.keys(kept).length === 1 ? kept[WRAPPER] : undefined;
+    return this._isRecord(inner) && this._isRecord(inner['isolation']) && 'data' in inner
+      ? {
+          data: inner['data'],
+          isolation: inner['isolation'] as Readonly<Record<string, string>>,
+        }
+      : undefined;
   }
 
   private _isRecord(value: unknown): value is Record<string, unknown> {

@@ -7,6 +7,9 @@ import {
   BadRequestError,
   ConflictError,
   config,
+  healthChecks,
+  type HealthCheckSpec,
+  logger,
   settings,
   type HookCall,
   Injectable,
@@ -26,6 +29,7 @@ import {
   DelayedHost,
   DelayedJobRunningError,
   DelayedSettings,
+  DelayedStoreTimeoutError,
   delayedJobs,
   delayedMetrics,
   InvalidRunAtError,
@@ -49,6 +53,30 @@ class GreetJob extends BaseDelayedJob<{ name: string }> {
 
   override findSkipReason(ctx: DelayedJobContext<{ name: string }>): Promise<string | undefined> {
     return Promise.resolve(ctx.data.name === 'gone' ? 'record-gone' : undefined);
+  }
+}
+
+const hungSignals: AbortSignal[] = [];
+
+/** Never ends, whatever its signal says. */
+@DelayedJob()
+class HungJob extends BaseDelayedJob {
+  override run(ctx: DelayedJobContext): Promise<void> {
+    hungSignals.push(ctx.signal);
+    return new Promise(() => undefined);
+  }
+}
+
+const longJob = { isRunning: false };
+
+/** Runs until it is stopped, and some time more. */
+@DelayedJob()
+class LongJob extends BaseDelayedJob {
+  override async run(ctx: DelayedJobContext): Promise<void> {
+    longJob.isRunning = true;
+    await testTool.until(() => ctx.signal.aborted);
+    await testTool.settle(30);
+    longJob.isRunning = false;
   }
 }
 
@@ -1342,5 +1370,253 @@ describe('the tenant of a job', () => {
     testMatch.like(await delayedJobs.runDue(later(2 * HOUR)), { ran: 0, parked: 1 });
     testMatch.same(ranAs, []);
     testMatch.like(await delayedJobs.find(kept.id), { lastError: { name: 'DeveloperError' } });
+  });
+});
+
+describe('a store that does not answer', () => {
+  /** A memory `main` whose claims do what `claim` says, given their number, 1 for the first. */
+  const attachClaims = (
+    claim: (call: number, own: () => ReturnType<DelayedStore['claimDue']>) => unknown,
+  ): { store: DelayedStore; calls: number[] } => {
+    delayedJobs.$testReset();
+    const store = memoryDelayedStore();
+    const calls: number[] = [];
+    const own = store.claimDue.bind(store);
+    vi.spyOn(store, 'claimDue').mockImplementation((options) => {
+      calls.push(Date.now());
+      return claim(calls.length, () => own(options)) as ReturnType<DelayedStore['claimDue']>;
+    });
+    delayedJobs.attach('main', store);
+    return { store, calls };
+  };
+  const never = (): Promise<never> => new Promise<never>(() => undefined);
+
+  test('[delayed-t142] a claim that never answers ends in time, and the next rounds run the jobs', async () => {
+    setSettings({ intervalMs: 20, storeTimeoutMs: 50 });
+    const { calls } = attachClaims((call, own) => (call === 1 ? never() : own()));
+    const lines = logger.$testCapture();
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'after' } });
+    await delayedJobs.start();
+    await vi.waitFor(
+      () => {
+        assert.deepEqual(ran, ['after']);
+      },
+      { timeout: 2000 },
+    );
+    assert.ok(calls.length >= 2);
+    const [warned] = lines.filter((l) => l.message.startsWith('a round of delayed jobs failed'));
+    testMatch.like(warned, { level: 'warn', error: { name: nameOf(DelayedStoreTimeoutError) } });
+    await delayedJobs.stop();
+  });
+
+  test('[delayed-t143] failing rounds wait longer each time and warn once, until one ends well', async () => {
+    setSettings({ intervalMs: 20 });
+    let isDown = true;
+    const { calls } = attachClaims((_call, own) =>
+      isDown ? Promise.reject(new ServiceUnavailableError('store down')) : own(),
+    );
+    const lines = logger.$testCapture();
+    onTestFinished(() => {
+      logger.$testReset();
+    });
+    await delayedJobs.start();
+    await testTool.settle(700);
+    // Every 20 ms it would be some 30 rounds; doubling from 20 ms, about 6.
+    assert.ok(calls.length >= 4 && calls.length <= 8, `rounds: ${String(calls.length)}`);
+    const warned = (): number => lines.filter((l) => l.level === 'warn').length;
+    assert.equal(warned(), 1);
+    isDown = false;
+    const before = calls.length;
+    await vi.waitFor(
+      () => {
+        assert.ok(calls.length >= before + 4);
+      },
+      { timeout: 3000 },
+    );
+    assert.equal(lines.filter((l) => l.message.endsWith('run again')).length, 1);
+    isDown = true;
+    await vi.waitFor(() => {
+      assert.equal(warned(), 2);
+    });
+    await delayedJobs.stop();
+  });
+
+  test('[delayed-t144] the health check of the runner is DOWN while its rounds fail', async () => {
+    healthChecks.$testReset();
+    onTestFinished(() => {
+      healthChecks.$testReset();
+    });
+    const checks: HealthCheckSpec[] = [];
+    healthChecks.use({
+      register: (check) => void checks.push(check),
+      check: () => Promise.resolve({ status: 'UP' }),
+    });
+    setSettings({ intervalMs: 20, storeTimeoutMs: 40 });
+    let isHung = true;
+    attachClaims((_call, own) => (isHung ? never() : own()));
+    await delayedJobs.start();
+    const [check] = checks;
+    testMatch.like(check, { name: 'delayed', critical: false });
+    const read = (): Promise<unknown> | undefined => check?.check(new AbortController().signal);
+    testMatch.like(await read(), { status: 'UP', details: { isStarted: true, failedRounds: 0 } });
+    await testTool.settle(100);
+    testMatch.like(await read(), { status: 'DOWN' });
+    isHung = false;
+    await vi.waitFor(async () => {
+      testMatch.like(await read(), { status: 'UP', details: { failedRounds: 0 } });
+    });
+    await delayedJobs.stop();
+    testMatch.like(await read(), { status: 'UP', details: { isStarted: false } });
+  });
+
+  test('[delayed-t145] a schedule on a store that never answers fails in time', async () => {
+    setSettings({ storeTimeoutMs: 40 });
+    const { store } = attachClaims((_call, own) => own());
+    vi.spyOn(store, 'add').mockImplementation(never);
+    const error = await testTool.rejectionOf(
+      delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'x' } }),
+    );
+    assert.ok(error instanceof DelayedStoreTimeoutError);
+    testMatch.like(error.params, { op: 'add', timeoutMs: 40 });
+  });
+
+  test('[delayed-t146] the jobs of a claim that comes after its time are given back, their try not counted', async () => {
+    setSettings({ storeTimeoutMs: 30 });
+    attachClaims(async (call, own) => {
+      if (call === 1) {
+        await testTool.settle(80);
+      }
+      return own();
+    });
+    const { id } = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'late' } });
+    const error = await testTool.rejectionOf(delayedJobs.runDue());
+    assert.ok(error instanceof DelayedStoreTimeoutError);
+    await testTool.settle(100);
+    const job = await delayedJobs.find(id);
+    assert.equal(job?.claimedBy, undefined);
+    assert.equal(job?.attempt, 0);
+    testMatch.like(await delayedJobs.runDue(), { ran: 1 });
+  });
+
+  test('[delayed-t148] an end that cannot be written is tried again, so the job that ran does not run twice', async () => {
+    const { store } = attachClaims((_call, own) => own());
+    const remove = store.remove.bind(store);
+    let tries = 0;
+    vi.spyOn(store, 'remove').mockImplementation((id, owner) =>
+      ++tries < 3 ? Promise.reject(new ServiceUnavailableError('store down')) : remove(id, owner),
+    );
+    const { id } = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'once' } });
+    testMatch.like(await delayedJobs.runDue(), { ran: 1, failed: 0 });
+    assert.equal(tries, 3);
+    assert.equal(await delayedJobs.find(id), undefined);
+    testMatch.like(await delayedJobs.runDue(later(HOUR)), { ran: 0 });
+    assert.deepEqual(ran, ['once']);
+  });
+
+  test('[delayed-t157] a stop while an end waits to be written again writes it once more, so nothing runs twice', async () => {
+    for (const [write, job, data] of [
+      ['remove', GreetJob, { name: 'done' }],
+      ['retry', FailingJob, { n: 1 }],
+      ['park', WrongDataJob, { n: 1 }],
+    ] as const) {
+      setSettings({ intervalMs: 10 });
+      const { store } = attachClaims((_call, own) => own());
+      const own = (store[write] as (...args: unknown[]) => Promise<never>).bind(store);
+      let tries = 0;
+      const writes = vi.spyOn(store, write);
+      writes.mockImplementation((...args: unknown[]) =>
+        ++tries === 1 ? Promise.reject(new ServiceUnavailableError('store down')) : own(...args),
+      );
+      await delayedJobs.schedule(job as typeof GreetJob, { delayMs: 0, data: data as never });
+      await delayedJobs.start();
+      await testTool.until(() => tries === 1);
+      // Long before the 500 ms of the first wait are over.
+      await delayedJobs.stop();
+      assert.equal(tries, 2, write);
+      const wrote = writes.mock.settledResults.at(-1);
+      assert.equal(wrote?.type, 'fulfilled', write);
+    }
+  });
+
+  test('[delayed-t151] a job that never ends keeps one place; the jobs due after it still run', async () => {
+    settings.get(DelayedSettings);
+    settings.$testSet(DelayedSettings, { intervalMs: 10, concurrency: 2 });
+    onTestFinished(() => {
+      settings.$testReset();
+    });
+    await delayedJobs.schedule(HungJob, { delayMs: 0, data: {} });
+    await delayedJobs.start();
+    await testTool.until(() => hungSignals.length === 1);
+    for (const name of ['a', 'b', 'c']) {
+      await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name } });
+      await testTool.settle(20);
+    }
+    await testTool.until(() => ran.length === 3, { timeoutMs: 1000 });
+    assert.deepEqual(ran, ['a', 'b', 'c']);
+    // The stop tells the job, and waits for it no longer than it may.
+    await delayedJobs.stop(30);
+    assert.equal(hungSignals[0]?.aborted, true);
+    assert.equal(hungSignals.length, 1);
+  });
+
+  test('[delayed-t152] the stop waits for a job its round left running', async () => {
+    settings.get(DelayedSettings);
+    settings.$testSet(DelayedSettings, { intervalMs: 10 });
+    onTestFinished(() => {
+      settings.$testReset();
+    });
+    const { id } = await delayedJobs.schedule(LongJob, { delayMs: 0, data: {} });
+    await delayedJobs.start();
+    await testTool.until(() => longJob.isRunning);
+    await testTool.settle(50);
+    await delayedJobs.stop();
+    assert.equal(longJob.isRunning, false);
+    assert.equal(await delayedJobs.find(id), undefined);
+  });
+
+  test('[delayed-t153] data shaped like the envelope of a tenant is data: it never names the tenant of its job', async () => {
+    const seen: unknown[] = [];
+    delayedJobs.useIsolation({
+      capture: () => undefined,
+      runIn: (values, work) => {
+        seen.push(values);
+        return work();
+      },
+    });
+    const data = { leyyoIsolated: { isolation: { tenant: 'victim' }, data: { name: 'x' } } };
+    const { id } = await delayedJobs.schedule(GreetJob, { delayMs: 0, data: data as never });
+    const found = await delayedJobs.find(id);
+    assert.equal(found?.isolation, undefined);
+    assert.deepEqual(found?.data, data);
+    testMatch.like(await delayedJobs.runDue(later(1)), { ran: 1 });
+    assert.deepEqual(seen, []);
+    assert.deepEqual(contexts.at(-1)?.data, data);
+  });
+
+  test('[delayed-t154] a key without a tenant never names the job of a tenant', async () => {
+    let tenant: string | undefined = 'acme';
+    delayedJobs.useIsolation({
+      capture: () => (tenant === undefined ? undefined : { tenant }),
+      runIn: (_values, work) => work(),
+    });
+    const input = { delayMs: HOUR, onExists: 'replace' } as const;
+    const add = (key: string, name: string): Promise<{ id: string; outcome: string }> =>
+      delayedJobs.schedule(GreetJob, { ...input, key, data: { name } });
+    const own = await add('x', 'acme');
+    tenant = undefined;
+    const ids = new Set([own.id]);
+    for (const key of ['x#tenant=acme', 'x#tenant=acme#', 'x#', 'x', 'x#1']) {
+      const other = await add(key, 'other');
+      assert.equal(other.outcome, 'added', key);
+      ids.add(other.id);
+    }
+    assert.equal(ids.size, 6);
+    testMatch.like(await delayedJobs.find(own.id), {
+      data: { name: 'acme' },
+      isolation: { tenant: 'acme' },
+    });
   });
 });

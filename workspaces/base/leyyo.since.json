@@ -28,6 +28,8 @@
   "leyyo.delayed.DelayedSettings.leaseMs": "2.0.0",
   "leyyo.delayed.DelayedSettings.maxAttempts": "2.0.0",
   "leyyo.delayed.DelayedSettings.retryMs": "2.0.0",
+  "leyyo.delayed.DelayedSettings.storeTimeoutMs": "2.0.0",
+  "leyyo.delayed.DelayedStoreTimeoutError": "2.0.0",
   "leyyo.delayed.ExistsPolicy": "2.0.0",
   "leyyo.delayed.ExistsPolicy#keep": "2.0.0",
   "leyyo.delayed.ExistsPolicy#replace": "2.0.0",

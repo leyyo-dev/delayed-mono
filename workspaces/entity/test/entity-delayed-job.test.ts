@@ -255,6 +255,38 @@ describe('jobs tied to records', () => {
     );
   });
 
+  test('[delayed-t155] a tie to an isolated entity takes the tenant of the call; without one it is refused', async () => {
+    delayedJobs.useIsolation(entityJobIsolation);
+    tenant = 'velo';
+    await ledgers.insert({ id: 'tied-1' });
+    const tie = recordTies.of(Ledger, 'tied-1');
+    assert.deepEqual(tie.isolation, { tenant: 'velo' });
+    await remind({ records: [tie] });
+    // A tie kept before ties took the tenant: the one of its job is used.
+    await remind({ records: [{ entity: tie.entity, id: tie.id }] });
+    tenant = undefined;
+    assert.throws(() => recordTies.of(Ledger, 'tied-1'), DeveloperError);
+    await runLater();
+    assert.deepEqual(ran, ['remind', 'remind']);
+    // Nothing tells the tenant: a failure to be seen, not a removed record.
+    await assert.rejects(
+      recordTies.check({ records: [{ entity: tie.entity, id: tie.id }] }),
+      DeveloperError,
+    );
+  });
+
+  test('[delayed-t156] the reference of a record of one tenant is never that of another', () => {
+    const entity = 'crm.Customer';
+    assert.notEqual(
+      recordTies.refOf({ entity, id: 'c', isolation: { tenant: 'a|b' } }),
+      recordTies.refOf({ entity, id: 'b|c', isolation: { tenant: 'a' } }),
+    );
+    assert.notEqual(
+      recordTies.refOf({ entity, id: 'c', isolation: { a: '1,b=2' } }),
+      recordTies.refOf({ entity, id: 'c', isolation: { a: '1', b: '2' } }),
+    );
+  });
+
   test('[delayed-t69] keeps the reference of each record with the job, isolation included', async () => {
     const id = await invoice();
     const scheduled = await remind({
@@ -267,6 +299,17 @@ describe('jobs tied to records', () => {
       `test.billing.Invoice||${id}`,
       'test.billing.Invoice|a=1,b=2|x',
     ]);
+  });
+
+  test('[delayed-t158] the canceller acts on the removes alone, so the outbox never waits for it with another event', () => {
+    const canceller = new RecordRemovedCanceller();
+    assert.deepEqual(
+      ['record-removed', 'record-trashed', 'record-updated', 'record-created', 'unknown'].filter(
+        (e) => canceller.handles(`billing.Invoice.${e}`),
+      ),
+      ['record-removed'],
+    );
+    assert.equal(canceller.handles('leyyo.entity.notification'), false);
   });
 
   test('[delayed-t70] cancels the jobs of a record removed for good at once, not of a trashed one', async () => {

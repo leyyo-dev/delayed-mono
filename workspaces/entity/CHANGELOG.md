@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19 (2026-12-25)
+
+delayed: a delayed message is neither lost nor sent twice on a failure
+
 ## 0.1.18 (2026-12-23)
 
 no recovery: a soft-deleted record's jobs end with its purge

@@ -9,6 +9,7 @@ import {
   config,
   deployment,
   developerWarnings,
+  healthChecks,
   schemaSteps,
   container as globalContainer,
   settings,
@@ -39,6 +40,7 @@ import { jobIds } from './job-ids.ts';
 import { jobIsolation, type DelayedIsolation } from './job-isolation.ts';
 import { delayedMetrics } from './metrics.ts';
 import type { DelayedJobError, DelayedJobRecord, DelayedStore } from './store.ts';
+import { storeLimit } from './store-limit.ts';
 import { memoryDelayedStore } from './testing/memory.ts';
 
 /** The name of the store `delayedJobs.getStore()` answers without a name; the runner reads it. */
@@ -221,6 +223,8 @@ interface TryAttempt {
   readonly number: number;
   /** When the try ended, on the clock of the round. */
   readonly at: Date;
+  /** Aborted by a stop; none for a try whose job did not run. */
+  readonly signal?: AbortSignal;
 }
 
 /** How a try ended, before it is written. */
@@ -248,8 +252,20 @@ const MAX_PAGE = 100;
 /** The longest wait before a failed job is tried again. */
 const MAX_RETRY_MS = 300_000;
 
+/** The longest wait between two rounds while they fail; an `intervalMs` above it stays. */
+const MAX_FAILED_WAIT_MS = 30_000;
+
+/** The tries to write how a job ended: about 8 s. */
+const SETTLE_RETRY = { times: 4, delayMs: 500, isBackoff: true, jitter: 'none' } as const;
+
+/** The health check of the runner. */
+const HEALTH_CHECK = 'delayed';
+
 /** Retest startup promptly even when the normal poll interval is long. */
 const STARTUP_POLL_MS = 100;
+
+/** Whether a signal aborted; read in a function, as it changes while an end is written. */
+const isAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
 const emptyRound = (): Record<DelayedJobOutcome, number> => ({
   ran: 0,
@@ -298,7 +314,13 @@ class DelayedJobsImpl implements DelayedJobs {
   private _cancelNext: StopWork | undefined;
   private _round: Promise<unknown> | undefined;
   private _rounds = new AbortController();
+  /** The rounds of the timer that failed since the last one that ended well. */
+  private _failedRounds = 0;
+  /** When a round of the timer last ended well; the start of the runner before the first. */
+  private _lastRoundAt: Date | undefined;
   private readonly _running = new Set<AbortController>();
+  /** The jobs of the timed rounds, also those a round left running; they share `concurrency`. */
+  private _timed = new Set<Promise<void>>();
   private readonly _hooks = new HookSet<DelayedJobHook>('delayed', '@leyyo/delayed');
   /** The name of this pod; a claim's token is it and the claim's own id. */
   private readonly _owner =
@@ -459,7 +481,16 @@ class DelayedJobsImpl implements DelayedJobs {
     return this._runDue(this._rounds.signal, time);
   }
 
-  private async _runDue(signal: AbortSignal, time?: Date, deadlineMs?: number): Promise<DueRound> {
+  /**
+   * One round. A timed one waits for its jobs no longer than `intervalMs`: a job that takes long, or
+   * never ends, goes on in its place while the next rounds run the others.
+   */
+  private async _runDue(
+    signal: AbortSignal,
+    time?: Date,
+    deadlineMs?: number,
+    isTimed = false,
+  ): Promise<DueRound> {
     const stopped = (): boolean =>
       signal.aborted || (deadlineMs !== undefined && !(Date.now() < deadlineMs));
     const round = emptyRound();
@@ -477,7 +508,9 @@ class DelayedJobsImpl implements DelayedJobs {
     // The round's clock: `at`, moving on with the time the round takes.
     const started = Date.now();
     const clock = (): Date => new Date(at.getTime() + (Date.now() - started));
-    const running = new Set<Promise<void>>();
+    const running = isTimed ? this._timed : new Set<Promise<void>>();
+    const own = new Set<Promise<void>>();
+    let isEnded = false;
     let failure: { readonly e: unknown } | undefined;
     let taken = 0;
     let isDrained = false;
@@ -509,16 +542,33 @@ class DelayedJobsImpl implements DelayedJobs {
             })
             .catch((e: unknown) => {
               failure ??= { e };
+              if (isEnded) {
+                log.warn('a delayed job its round did not wait for could not be ended', e, {
+                  job: record.job,
+                  jobId: record.id,
+                });
+              }
             })
-            .finally(() => running.delete(work));
+            .finally(() => {
+              running.delete(work);
+              own.delete(work);
+            });
           running.add(work);
+          own.add(work);
         }
       }
       if (running.size > 0 && !isDrained && taken < batch) {
         await Promise.race(running);
       }
     }
-    await Promise.all(running);
+    const ended = Promise.all(own);
+    if (isTimed && (await timeLimits.outlasts(ended, Math.max(1, options.intervalMs)))) {
+      // The stop of the application still waits for them.
+      backgroundWork.defer(ended);
+    } else {
+      await ended;
+    }
+    isEnded = true;
     if (failure !== undefined) {
       throw failure.e;
     }
@@ -592,6 +642,9 @@ class DelayedJobsImpl implements DelayedJobs {
     }
     this._isStarted = true;
     this._isStartupComplete = options.isStartupComplete;
+    this._failedRounds = 0;
+    this._lastRoundAt = new Date();
+    this._registerCheck();
     options.onStarted?.();
     const isTimed = settings.get(DelayedSettings).isTimed;
     log.info('started', { store: store.name, jobs: jobCatalog.ids, isTimed });
@@ -627,12 +680,8 @@ class DelayedJobsImpl implements DelayedJobs {
     for (const controller of this._running) {
       controller.abort(stopping);
     }
-    const running = this._round;
-    if (
-      running !== undefined &&
-      timeoutMs !== undefined &&
-      (await timeLimits.outlasts(running, timeoutMs))
-    ) {
+    const running = Promise.all([this._round, ...this._timed]);
+    if (timeoutMs !== undefined && (await timeLimits.outlasts(running, timeoutMs))) {
       log.warn('a delayed job round did not stop in time', { timeoutMs });
       return;
     }
@@ -652,6 +701,9 @@ class DelayedJobsImpl implements DelayedJobs {
     this._lateStart = undefined;
     this._isStartupComplete = undefined;
     this._round = undefined;
+    this._timed = new Set();
+    this._failedRounds = 0;
+    this._lastRoundAt = undefined;
     jobCatalog.clear();
     jobIsolation.$testReset();
     this._running.clear();
@@ -673,18 +725,67 @@ class DelayedJobsImpl implements DelayedJobs {
         return Promise.resolve();
       }
       const options = settings.get(DelayedSettings);
-      const round = this._runDue(signal)
+      const round = this._runDue(signal, undefined, undefined, true)
         .then((done) => {
+          if (this._failedRounds > 0) {
+            log.info('the rounds of delayed jobs run again', { failedRounds: this._failedRounds });
+          }
+          this._failedRounds = 0;
+          this._lastRoundAt = new Date();
           const count = Object.values(done).reduce((sum, i) => sum + i, 0);
           this._next(count >= Math.max(1, options.batchSize) ? 0 : options.intervalMs, signal);
         })
         .catch((e: unknown) => {
-          log.warn('a round of delayed jobs failed; the next one tries again', e);
-          this._next(options.intervalMs, signal);
+          if (signal.aborted) {
+            return;
+          }
+          this._failedRounds++;
+          const waitMs = this._failedWaitOf(options.intervalMs);
+          if (this._failedRounds === 1) {
+            // Once per outage, not once per round of every pod; the health check tells it goes on.
+            log.warn('a round of delayed jobs failed; the next ones try again, waiting longer', e);
+          } else {
+            const { name, message } = this._errorOf(e);
+            const fields = { failedRounds: this._failedRounds, waitMs, name, error: message };
+            log.debug('a round of delayed jobs failed again', fields);
+          }
+          this._next(waitMs, signal);
         });
       this._round = round;
       backgroundWork.defer(round);
       return round;
+    });
+  }
+
+  /** The wait after a failed round: the interval, doubled with every further failure. */
+  private _failedWaitOf(intervalMs: number): number {
+    const delayMs = Math.max(1, intervalMs);
+    const maxDelayMs = Math.max(delayMs, MAX_FAILED_WAIT_MS);
+    return retryTool.delayOf(
+      { times: this._failedRounds, delayMs, maxDelayMs, jitter: 0.2 },
+      this._failedRounds,
+    );
+  }
+
+  /** Registers the health check of the runner, once per process: `DOWN` while its rounds fail. */
+  private _registerCheck(): void {
+    if (healthChecks.has(HEALTH_CHECK)) {
+      return;
+    }
+    healthChecks.register({
+      name: HEALTH_CHECK,
+      critical: false,
+      check: () =>
+        Promise.resolve({
+          status: this._isStarted && this._failedRounds > 0 ? 'DOWN' : 'UP',
+          details: {
+            isStarted: this._isStarted,
+            failedRounds: this._failedRounds,
+            ...(this._lastRoundAt === undefined
+              ? {}
+              : { lastRoundAt: this._lastRoundAt.toISOString() }),
+          },
+        }),
     });
   }
 
@@ -785,7 +886,18 @@ class DelayedJobsImpl implements DelayedJobs {
         return undefined;
       }
       delayedMetrics.started(known.id, lagSeconds);
-      return await this._write({ store, record, known, owner, number: attempt, at: clock() }, end);
+      return await this._write(
+        {
+          store,
+          record,
+          known,
+          owner,
+          number: attempt,
+          at: clock(),
+          signal: controller.signal,
+        },
+        end,
+      );
     } finally {
       stopRenewal();
       this._running.delete(controller);
@@ -903,7 +1015,7 @@ class DelayedJobsImpl implements DelayedJobs {
   private async _write(attempt: TryAttempt, end: TryEnd): Promise<DelayedJobOutcome> {
     const { store, record, known, owner, at } = attempt;
     if (end.outcome !== 'failed' || end.error === undefined) {
-      await store.remove(record.id, owner);
+      await this._settle(attempt, () => store.remove(record.id, owner));
       this._finished(record, attempt.number, end);
       return end.outcome;
     }
@@ -917,7 +1029,7 @@ class DelayedJobsImpl implements DelayedJobs {
         attempt: attempt.number,
         error: end.error,
       });
-      await store.park(record.id, owner, at, failed);
+      await this._settle(attempt, () => store.park(record.id, owner, at, failed));
       this._finished(record, attempt.number, { outcome: 'parked', error: end.error });
       return 'parked';
     }
@@ -930,9 +1042,40 @@ class DelayedJobsImpl implements DelayedJobs {
       },
       attempt.number,
     );
-    await store.retry(record.id, owner, new Date(at.getTime() + waitMs), failed);
+    const runAt = new Date(at.getTime() + waitMs);
+    await this._settle(attempt, () => store.retry(record.id, owner, runAt, failed));
     this._finished(record, attempt.number, end);
     return 'failed';
+  }
+
+  /**
+   * Writes the end of a try, tried again for some seconds while its claim is held: a job that ran
+   * runs a second time when its end is not written. Written twice, it changes nothing: the first
+   * write ends the claim of `owner`. A stop, also one during a wait, leaves one last write.
+   */
+  private async _settle(attempt: TryAttempt, write: () => Promise<unknown>): Promise<void> {
+    const { signal, record } = attempt;
+    if (!isAborted(signal)) {
+      try {
+        await retryTool.run(write, {
+          ...SETTLE_RETRY,
+          signal,
+          onRetry: ({ error }) => {
+            log.warn('the end of a delayed job could not be written; trying again', error, {
+              job: record.job,
+              jobId: record.id,
+            });
+          },
+        });
+        return;
+      } catch (e) {
+        if (!isAborted(signal)) {
+          throw e;
+        }
+      }
+    }
+    // Stopping: the claim is not renewed any more.
+    await write();
   }
 
   /** Counts a try that ended and tells the hooks, after the work and without waiting. */
@@ -1025,7 +1168,8 @@ class DelayedJobsImpl implements DelayedJobs {
   }
 
   /**
-   * The store `main` (a memory one when none is attached), opened once. A memory `main` not checked
+   * The store `main` (a memory one when none is attached), opened once, its calls limited in time
+   * (`storeLimit`). A memory `main` not checked
    * yet is checked first: a process that never starts the runner has no start to fail at, so its
    * first use of the store checks.
    */
@@ -1053,7 +1197,7 @@ class DelayedJobsImpl implements DelayedJobs {
       await store.open();
       this._isOpen = true;
     }
-    return store;
+    return storeLimit.of(store);
   }
 
   /** The kept form of an error. */

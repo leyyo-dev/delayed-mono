@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.32 (2026-12-25)
+
+delayed: a delayed message is neither lost nor sent twice on a failure
+
 ## 0.1.31 (2026-12-24)
 
 delayed: a job whose class is loaded late runs or is parked with its reason; the runner starts again after a failed late start (record-39)

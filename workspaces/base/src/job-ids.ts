@@ -3,6 +3,12 @@ import { createHash, randomUUID } from 'node:crypto';
 /** The namespace of the name-based ids of delayed jobs (UUID v5); fixed, never changed. */
 const NAMESPACE = Buffer.from('8d3e5a1c4b7f4f2a9e6d0c1b2a3f4e5d', 'hex');
 
+/**
+ * A key without isolation values that could read as a key with them (`x#tenant=acme`), or as one
+ * marked so already: it gets a `#` at its end, which no isolation key ends with.
+ */
+const AMBIGUOUS = /#([^#]*=[^#]*)?$/;
+
 /** The ids of delayed jobs. */
 export interface JobIds {
   /**
@@ -17,7 +23,8 @@ export interface JobIds {
 class JobIdsImpl implements JobIds {
   keyed(job: string, key: string, isolationKey = ''): string {
     // Without isolation values the name is as it was, so a job scheduled before keeps its id.
-    const name = isolationKey === '' ? `${job}@${key}` : `${job}@${key}#${isolationKey}`;
+    const own = AMBIGUOUS.test(key) ? `${key}#` : key;
+    const name = isolationKey === '' ? `${job}@${own}` : `${job}@${key}#${isolationKey}`;
     const hash = createHash('sha1').update(NAMESPACE).update(name, 'utf8').digest();
     const bytes = hash.subarray(0, 16);
     bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;

@@ -80,14 +80,19 @@ export class RecordRemovedCanceller implements OutboxHandler {
   }
 
   /**
+   * Whether it acts on a topic: the removes alone. The outbox relay asks it, so an outage of another
+   * handler holds the events this one skips instead of counting tries of them.
+   */
+  handles(topic: string): boolean {
+    return entityNames.eventOf(topic) === 'record-removed';
+  }
+
+  /**
    * Handles one event: a `{entity}.record-removed` cancels the waiting jobs of the record; any
    * other is skipped. Rejects when the store fails, so the event comes again.
    */
   async handle(topic: string, data: OutboxEvent['data']): Promise<void> {
-    if (
-      entityNames.eventOf(topic) !== 'record-removed' ||
-      !entityEventCheck.isRecord(topic, data)
-    ) {
+    if (!this.handles(topic) || !entityEventCheck.isRecord(topic, data)) {
       return;
     }
     if (topic !== entityNames.eventTopic(data.entity, 'record-removed')) {

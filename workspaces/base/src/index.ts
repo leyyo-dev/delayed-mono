@@ -7,6 +7,7 @@ export { DelayedJobLostError } from './delayed-job-lost.error.ts';
 export { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 export { DelayedJobOutcomeItems, type DelayedJobOutcome } from './delayed-job-outcome.ts';
 export { DelayedJobRunningError } from './delayed-job-running.error.ts';
+export { DelayedStoreTimeoutError } from './delayed-store-timeout.error.ts';
 export {
   DELAYED_DEFAULT_NAME,
   delayedJobs,
