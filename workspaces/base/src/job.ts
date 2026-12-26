@@ -39,7 +39,10 @@ export interface DelayedJobContext<D = unknown> {
    * (`delayedJobs.useIsolation`); missing for none.
    */
   readonly isolation?: Readonly<Record<string, string>>;
-  /** Aborted when this pod loses the job's claim or stops; long work checks it. */
+  /**
+   * Aborted when the try runs longer than it may (`DelayedSettings.jobTimeoutMs`), and when this
+   * pod loses the job's claim or stops; long work checks it.
+   */
   readonly signal: AbortSignal;
 }
 

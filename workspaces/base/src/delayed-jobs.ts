@@ -3,6 +3,7 @@ import {
   BaseError,
   callHandler,
   DeveloperError,
+  HandlerTimeoutError,
   HookSet,
   logger,
   messaging,
@@ -17,6 +18,7 @@ import {
   ServiceUnavailableError,
   testResets,
   timeLimits,
+  type HandlerContext,
   type StopWork,
   type HookTransport,
   type Container,
@@ -211,6 +213,13 @@ export interface DelayedJobs {
   $testReset(): void;
 }
 
+/** What a try that runs too long is ended with: the signal of its job and of its outgoing calls. */
+interface TryLimit {
+  readonly record: DelayedJobRecord;
+  readonly late: AbortController;
+  readonly call: AbortController;
+}
+
 /** A try of a claimed job. */
 interface TryAttempt {
   readonly store: DelayedStore;
@@ -244,6 +253,9 @@ const isFinalStatus = (status: number): boolean =>
   status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
 
 const log = logger.named('leyyo.delayed.DelayedJobs');
+
+/** The longest a timer of Node waits. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /** The page of `listParked` without a limit, and its largest. */
 const DEFAULT_PAGE = 20;
@@ -864,8 +876,10 @@ class DelayedJobsImpl implements DelayedJobs {
       return undefined;
     }
     const controller = new AbortController();
+    const late = new AbortController();
+    const call = new AbortController();
     this._running.add(controller);
-    const stopRenewal = this._renewWhileRunning(record.id, leaseMs, controller, hold);
+    const stopRenewal = this._renewWhileRunning(record.id, leaseMs, { controller, call }, hold);
     try {
       // Measured now, counted only for a try that really started (not released unstarted).
       const lagSeconds = (clock().getTime() - Date.parse(record.runAt)) / 1000;
@@ -877,10 +891,16 @@ class DelayedJobsImpl implements DelayedJobs {
         runAt: new Date(record.runAt),
         data,
         ...(isolation === undefined ? {} : { isolation }),
-        signal: controller.signal,
+        signal: AbortSignal.any([controller.signal, late.signal]),
       };
       // The job runs in the isolation of the call that scheduled it, never in the round's.
-      const end = await jobIsolation.run(isolation, () => this._invoke(known, ctx, stopped));
+      const end = await jobIsolation.run(isolation, () =>
+        this._inTime(
+          this._invoke(known, ctx, { stopped, call: call.signal }),
+          this._limitOf(known, options),
+          { record, late, call },
+        ),
+      );
       if (end === undefined) {
         await this._releaseUnstarted(store, record, owner);
         return undefined;
@@ -904,6 +924,58 @@ class DelayedJobsImpl implements DelayedJobs {
     }
   }
 
+  /**
+   * How long a try of the job may run: `jobTimeoutMs`, or the `@Timeout` of the job when that is
+   * longer, so a job that says it takes an hour gets its hour; 0 for no limit.
+   */
+  private _limitOf(known: KnownJob, { jobTimeoutMs }: DelayedSettings): number {
+    return jobTimeoutMs > 0
+      ? Math.min(MAX_TIMER_MS, Math.max(jobTimeoutMs, known.timeoutMs ?? 0))
+      : 0;
+  }
+
+  /**
+   * The end of a try, failed with `HandlerTimeoutError` once it ran `limitMs`: its signal and its
+   * outgoing calls are aborted, and the failure is given when the job ended or its grace passed. A
+   * job still running then is given up, so its place is free; its next try may run beside it.
+   */
+  private async _inTime(
+    running: Promise<TryEnd | undefined>,
+    limitMs: number,
+    { record, late, call }: TryLimit,
+  ): Promise<TryEnd | undefined> {
+    if (limitMs === 0) {
+      return running;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const passed = new Promise<'passed'>((resolve) => {
+      timer = setTimeout(() => {
+        resolve('passed');
+      }, limitMs);
+      // Never keeps a process alive whose stop gave the job up.
+      timer.unref();
+    });
+    try {
+      const first = await Promise.race([running, passed]);
+      if (first !== 'passed') {
+        return first;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    const error = new HandlerTimeoutError({ timeoutMs: limitMs });
+    late.abort(error);
+    call.abort(error);
+    const isGivenUp = await timeLimits.outlasts(running, timeLimits.graceOf(limitMs));
+    log.warn('a delayed job ran longer than it may', {
+      job: record.job,
+      jobId: record.id,
+      timeoutMs: limitMs,
+      isStillRunning: isGivenUp,
+    });
+    return { outcome: 'failed', error: this._errorOf(error) };
+  }
+
   private async _releaseUnstarted(
     store: DelayedStore,
     record: DelayedJobRecord,
@@ -921,7 +993,7 @@ class DelayedJobsImpl implements DelayedJobs {
   private _renewWhileRunning(
     jobId: string,
     leaseMs: number,
-    controller: AbortController,
+    { controller, call }: { readonly controller: AbortController; readonly call: AbortController },
     hold: () => Promise<boolean>,
   ): () => void {
     // A plain timer on purpose, not `backgroundWork.every`: it lives only while this job runs, which
@@ -938,11 +1010,12 @@ class DelayedJobsImpl implements DelayedJobs {
           .then((isHeld) => {
             if (!isHeld && renew !== undefined) {
               log.warn('the claim of a running delayed job was lost', { jobId });
-              controller.abort(
-                new ServiceUnavailableError('The claim of a running delayed job was lost', {
-                  jobId,
-                }),
+              const lost = new ServiceUnavailableError(
+                'The claim of a running delayed job was lost',
+                { jobId },
               );
+              controller.abort(lost);
+              call.abort(lost);
             }
           })
           .catch((e: unknown) => {
@@ -968,17 +1041,22 @@ class DelayedJobsImpl implements DelayedJobs {
     };
   }
 
-  /** Asks the job's checks, then runs it; never throws. */
+  /**
+   * Asks the job's checks, then runs it; never throws. The outgoing calls of the job end with
+   * `call`: at its time limit and when its claim is lost, never because the runner stops, so a
+   * deploy cuts no request in flight (a payment).
+   */
   private async _invoke(
     known: KnownJob,
     ctx: DelayedJobContext,
-    stopped: () => boolean,
+    { stopped, call }: { readonly stopped: () => boolean; readonly call: AbortSignal },
   ): Promise<TryEnd | undefined> {
     const cannotStart = (): boolean => ctx.signal.aborted || stopped();
     if (cannotStart()) {
       return undefined;
     }
-    const prepare = (): void => {
+    const prepare = (handler: HandlerContext): void => {
+      handler.$leyyo.follow(call);
       messaging.setAll({
         system: 'delayed',
         destination: known.id,

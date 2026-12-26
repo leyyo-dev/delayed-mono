@@ -5,6 +5,9 @@ import type { DeveloperError } from '@leyyo/core';
 import {
   backgroundWork,
   BadRequestError,
+  callSignal,
+  HandlerTimeoutError,
+  Timeout,
   ConflictError,
   config,
   healthChecks,
@@ -64,6 +67,33 @@ class HungJob extends BaseDelayedJob {
   override run(ctx: DelayedJobContext): Promise<void> {
     hungSignals.push(ctx.signal);
     return new Promise(() => undefined);
+  }
+}
+
+const lateJob: { errors: unknown[]; calls: unknown[] } = { errors: [], calls: [] };
+
+/** Ends when its signal says so, and notes what ended it and its outgoing calls. */
+@DelayedJob()
+class LateJob extends BaseDelayedJob {
+  override async run(ctx: DelayedJobContext): Promise<void> {
+    const call = callSignal.signal;
+    await new Promise<void>((resolve) => {
+      ctx.signal.addEventListener('abort', () => {
+        resolve();
+      });
+    });
+    lateJob.errors.push(ctx.signal.reason);
+    lateJob.calls.push(call?.aborted === true ? call.reason : 'open');
+  }
+}
+
+/** Takes longer than the setting allows, as its own limit says. */
+@DelayedJob()
+class PatientJob extends BaseDelayedJob {
+  @Timeout(5_000)
+  override async run(): Promise<void> {
+    await testTool.settle(120);
+    ran.push('slow');
   }
 }
 
@@ -1575,6 +1605,76 @@ describe('a store that does not answer', () => {
     await delayedJobs.stop();
     assert.equal(longJob.isRunning, false);
     assert.equal(await delayedJobs.find(id), undefined);
+  });
+
+  test('[delayed-t159] a try that runs longer than jobTimeoutMs fails, and its place is free', async () => {
+    setSettings({ jobTimeoutMs: 40, concurrency: 1 });
+    onTestFinished(() => {
+      settings.$testReset();
+    });
+    lateJob.errors.length = 0;
+    lateJob.calls.length = 0;
+    const told = await delayedJobs.schedule(LateJob, { delayMs: 0, data: {} });
+    testMatch.like(await delayedJobs.runDue(), { failed: 1, ran: 0 });
+    // Told with the error of the limit, its outgoing calls too.
+    assert.ok(lateJob.errors[0] instanceof HandlerTimeoutError);
+    assert.ok(lateJob.calls[0] instanceof HandlerTimeoutError);
+    testMatch.like(await delayedJobs.find(told.id), {
+      attempt: 1,
+      lastError: { name: HandlerTimeoutError.name },
+    });
+    await delayedJobs.cancel(told.id);
+    // One that ignores its signal is given up after its grace: the next job gets the only place.
+    await delayedJobs.schedule(HungJob, { delayMs: 0, data: {} });
+    testMatch.like(await delayedJobs.runDue(), { failed: 1 });
+    await delayedJobs.schedule(GreetJob, { delayMs: 0, data: { name: 'next' } });
+    testMatch.like(await delayedJobs.runDue(), { ran: 1 });
+    assert.deepEqual(ran, ['next']);
+  });
+
+  test('[delayed-t160] a longer @Timeout of the job wins over jobTimeoutMs, and 0 is no limit', async () => {
+    setSettings({ jobTimeoutMs: 30 });
+    onTestFinished(() => {
+      settings.$testReset();
+    });
+    await delayedJobs.schedule(PatientJob, { delayMs: 0, data: {} });
+    testMatch.like(await delayedJobs.runDue(), { ran: 1, failed: 0 });
+    setSettings({ jobTimeoutMs: 0 });
+    lateJob.errors.length = 0;
+    await delayedJobs.schedule(LateJob, { delayMs: 0, data: {} });
+    const round = delayedJobs.runDue();
+    await testTool.settle(80);
+    assert.deepEqual(lateJob.errors, []);
+    await delayedJobs.stop();
+    await round;
+  });
+
+  test('[delayed-t161] a lost claim ends the outgoing calls of a job, a stop does not', async () => {
+    onTestFinished(() => {
+      settings.$testReset();
+    });
+    lateJob.errors.length = 0;
+    lateJob.calls.length = 0;
+    setSettings({ leaseMs: 60 });
+    let calls = 0;
+    // The claim is held before the job runs and lost at its first renewal.
+    const { store } = attachClaims((_call, own) => own());
+    const extend = store.extend.bind(store);
+    vi.spyOn(store, 'extend').mockImplementation((...args) =>
+      ++calls === 1 ? extend(...args) : Promise.resolve(false),
+    );
+    await delayedJobs.schedule(LateJob, { delayMs: 0, data: {} });
+    await delayedJobs.runDue();
+    assert.ok(lateJob.errors[0] instanceof ServiceUnavailableError);
+    assert.ok(lateJob.calls[0] instanceof ServiceUnavailableError);
+    vi.restoreAllMocks();
+    setSettings({ leaseMs: 60_000 });
+    await delayedJobs.schedule(LateJob, { delayMs: 0, data: {} });
+    const round = delayedJobs.runDue();
+    await testTool.settle(30);
+    await delayedJobs.stop();
+    await round;
+    assert.equal(lateJob.calls[1], 'open');
   });
 
   test('[delayed-t153] data shaped like the envelope of a tenant is data: it never names the tenant of its job', async () => {

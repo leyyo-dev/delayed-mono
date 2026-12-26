@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.33 (2026-12-26)
+
+delayed: a try ends after jobTimeoutMs, 15 minutes by default, with its signal and its outgoing calls (delayed-t159 to delayed-t161)
+
 ## 0.1.32 (2026-12-25)
 
 delayed: a delayed message is neither lost nor sent twice on a failure

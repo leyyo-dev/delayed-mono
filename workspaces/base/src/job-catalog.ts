@@ -5,6 +5,7 @@ import {
   DeveloperError,
   nameOf,
   registry,
+  Timeout,
   type AnyClass,
   type Container,
   type HandlerPlan,
@@ -18,6 +19,8 @@ export interface KnownJob {
   readonly options: DelayedJobOptions;
   readonly run: HandlerPlan;
   readonly check: HandlerPlan;
+  /** The `@Timeout` of its `run`, else of the class; `undefined` without one. */
+  readonly timeoutMs: number | undefined;
 }
 
 /** The job classes the engine knows, by their FQN. */
@@ -102,9 +105,17 @@ class JobCatalogImpl implements JobCatalog {
       options: (host?.options as DelayedJobOptions | undefined) ?? {},
       run: compileHandler(cls, 'run'),
       check: compileHandler(cls, 'findSkipReason'),
+      timeoutMs: this._timeoutOf(cls),
     };
     this._jobs.set(id, compiled);
     return compiled;
+  }
+
+  /** The nearest `@Timeout` of the job's work: on `run`, else on the class. */
+  private _timeoutOf(cls: AnyClass): number | undefined {
+    const uses = registry.decoratorsOf(cls, { def: Timeout });
+    const use = uses.find((e) => e.member === 'run') ?? uses.find((e) => e.member === undefined);
+    return use?.options as number | undefined;
   }
 
   findByName(id: string): KnownJob | undefined {

@@ -25,6 +25,7 @@
   "leyyo.delayed.DelayedSettings.concurrency": "2.0.0",
   "leyyo.delayed.DelayedSettings.intervalMs": "2.0.0",
   "leyyo.delayed.DelayedSettings.isTimed": "2.0.0",
+  "leyyo.delayed.DelayedSettings.jobTimeoutMs": "2.0.0",
   "leyyo.delayed.DelayedSettings.leaseMs": "2.0.0",
   "leyyo.delayed.DelayedSettings.maxAttempts": "2.0.0",
   "leyyo.delayed.DelayedSettings.retryMs": "2.0.0",

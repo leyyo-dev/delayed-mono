@@ -29,6 +29,13 @@ export class DelayedSettings {
    */
   @Field('leyyo.core.Integer')
   leaseMs = 60_000;
+  /**
+   * The longest a try of a job may run, its check included, in milliseconds; `0` for no limit. A
+   * try past it fails with `HandlerTimeoutError`: its `ctx.signal` and its outgoing calls are
+   * aborted, and it is tried again. A longer `@Timeout` of the job wins.
+   */
+  @Field('leyyo.core.Integer')
+  jobTimeoutMs = 900_000;
   /** The tries of a job before it is parked, at least 1; a job's own `maxAttempts` wins. */
   @Field('leyyo.core.Integer')
   maxAttempts = 10;
