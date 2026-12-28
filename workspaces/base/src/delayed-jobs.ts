@@ -44,6 +44,7 @@ import { delayedMetrics } from './metrics.ts';
 import type { DelayedJobError, DelayedJobRecord, DelayedStore } from './store.ts';
 import { storeLimit } from './store-limit.ts';
 import { memoryDelayedStore } from './testing/memory.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The name of the store `delayedJobs.getStore()` answers without a name; the runner reads it. */
 export const DELAYED_DEFAULT_NAME = 'main';
@@ -252,7 +253,7 @@ interface TryEnd {
 const isFinalStatus = (status: number): boolean =>
   status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
 
-const log = logger.named('leyyo.delayed.DelayedJobs');
+const log = logger.named(FQN.of('DelayedJobs'));
 
 /** The longest a timer of Node waits. */
 const MAX_TIMER_MS = 2_147_483_647;

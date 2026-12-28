@@ -19,6 +19,7 @@ import {
   type StoreValue,
   type SystemRecord,
 } from '@leyyo/record';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The namespace of the collections: the tables are `{prefix}delayed_jobs` and `_job_refs`. */
 export const DELAYED_RECORDS_NAMESPACE = 'delayed';
@@ -94,7 +95,7 @@ type Change<T> =
   | { readonly remove: true; readonly result: T }
   | { readonly result: T };
 
-const log = logger.named('leyyo.delayed.records.RecordsDelayedStore');
+const log = logger.named(FQN.of('RecordsDelayedStore'));
 
 /** A value without `undefined` fields, as a record body. */
 const bodyOf = (value: object): StoreValue => JSON.parse(JSON.stringify(value)) as StoreValue;

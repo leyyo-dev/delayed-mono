@@ -1,5 +1,5 @@
 import { ErrorDef, InternalServerError } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /**
  * The tries of a delayed job ended without a result: each was claimed, and none wrote how it ended,

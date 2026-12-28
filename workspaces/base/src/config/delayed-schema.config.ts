@@ -1,5 +1,5 @@
 import { Config, Field } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** Whether the schema of delayed jobs is made when the application starts (`DELAYED_SCHEMA_*`). */
 @Config(FQN, { prefix: 'DELAYED_SCHEMA', onDemand: true })

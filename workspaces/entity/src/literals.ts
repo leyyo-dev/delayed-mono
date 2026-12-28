@@ -1,5 +1,5 @@
 import { defineLiteral } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 import { RecordSkipReasonItems } from './record-skip-reason.ts';
 import { SkipWhenItems } from './skip-when.ts';
 

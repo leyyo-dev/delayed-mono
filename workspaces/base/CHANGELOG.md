@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.34 (2026-12-28)
+
+the leyyo files stand in src/leyyo/ and names are FQN.of (fil.2); the system files are the ones every repository shares (tol.3.1); every lint rule of leyyo is on
+
 ## 0.1.33 (2026-12-26)
 
 delayed: a try ends after jobTimeoutMs, 15 minutes by default, with its signal and its outgoing calls (delayed-t159 to delayed-t161)

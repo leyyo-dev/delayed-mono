@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { DelayedRecords, type DelayedRecordsOptions } from './delayed-records.ts';
 export {

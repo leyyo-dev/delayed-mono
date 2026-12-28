@@ -9,8 +9,9 @@ import {
   type OutboxHandler,
 } from '@leyyo/entity';
 import { recordTies } from './record-ties.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.delayed.entity.RecordRemovedCanceller');
+const log = logger.named(FQN.of('RecordRemovedCanceller'));
 
 /**
  * Cancels the waiting delayed jobs tied to a record as soon as the record is removed for good,

@@ -2,6 +2,7 @@ import { DeveloperError, getFqn, logger, type AnyClass } from '@leyyo/core';
 import { entityContext, lookupSources, repositories, type EntityIsolation } from '@leyyo/entity';
 import type { RecordSkipReason } from './record-skip-reason.ts';
 import type { SkipWhen } from './skip-when.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** What a job expects of a record besides being live. */
 export interface TieExpectation {
@@ -67,7 +68,7 @@ export interface RecordTies {
   }): string;
 }
 
-const log = logger.named('leyyo.delayed.entity.RecordTies');
+const log = logger.named(FQN.of('RecordTies'));
 
 /** The value at a dotted path of a record. */
 const valueAt = (record: unknown, path: string): unknown =>

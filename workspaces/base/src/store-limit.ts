@@ -2,8 +2,9 @@ import { logger, settings, timeLimits } from '@leyyo/core';
 import { DelayedStoreTimeoutError } from './delayed-store-timeout.error.ts';
 import { DelayedSettings } from './delayed.settings.ts';
 import type { DelayedStore } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.delayed.StoreLimit');
+const log = logger.named(FQN.of('StoreLimit'));
 
 /** Gives the calls of a store a longest time (`DelayedSettings.storeTimeoutMs`). */
 class StoreLimit {

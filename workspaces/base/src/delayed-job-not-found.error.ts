@@ -1,5 +1,5 @@
 import { ErrorDef, NotFoundError } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** No delayed job waits under the id: it ran, was cancelled, or never was. */
 @ErrorDef(FQN, { message: 'Delayed job {{id}} was not found' })

@@ -7,7 +7,7 @@ import {
   RawOutput,
   stereotypes,
 } from '@leyyo/core';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** Options of `@DelayedJob`: the job's declaration in code. */
 export interface DelayedJobOptions {
