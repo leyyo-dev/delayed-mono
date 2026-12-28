@@ -3,7 +3,7 @@ import { config, ConflictError, logger } from '@leyyo/core';
 import {
   DelayedSchemaConfig,
   type AddOutcome,
-  type ChangeOutcome,
+  type JobChangeOutcome,
   type ClaimDueOptions,
   type DelayedJobRecord,
   type DelayedStore,
@@ -293,9 +293,9 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
     return found === undefined ? undefined : jobOf(found.value);
   }
 
-  async cancel(id: string, now: Date): Promise<ChangeOutcome> {
+  async cancel(id: string, now: Date): Promise<JobChangeOutcome> {
     let refs: readonly string[] = [];
-    const outcome = await this._change<ChangeOutcome>(this.jobs, id, 'missing', (found) => {
+    const outcome = await this._change<JobChangeOutcome>(this.jobs, id, 'missing', (found) => {
       const stored = jobOf(found.value);
       if (isRunning(stored, now)) {
         return { result: 'running' };
@@ -309,8 +309,8 @@ class RecordsDelayedStoreImpl implements RecordsDelayedStore {
     return outcome;
   }
 
-  async reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome> {
-    return this._change<ChangeOutcome>(this.jobs, id, 'missing', (found) => {
+  async reschedule(id: string, runAt: Date, now: Date): Promise<JobChangeOutcome> {
+    return this._change<JobChangeOutcome>(this.jobs, id, 'missing', (found) => {
       const stored = jobOf(found.value);
       return isRunning(stored, now)
         ? { result: 'running' }

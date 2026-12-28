@@ -10,7 +10,7 @@
     "keep": "Keep the waiting job",
     "replace": "Replace the waiting job"
   },
-  "leyyo.delayed.ChangeOutcome": {
+  "leyyo.delayed.JobChangeOutcome": {
     "done": "Done",
     "running": "Running, not changed",
     "missing": "Not found"

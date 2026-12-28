@@ -3,10 +3,6 @@
   "leyyo.delayed.AddOutcome#added": "2.0.0",
   "leyyo.delayed.AddOutcome#kept": "2.0.0",
   "leyyo.delayed.AddOutcome#replaced": "2.0.0",
-  "leyyo.delayed.ChangeOutcome": "2.0.0",
-  "leyyo.delayed.ChangeOutcome#done": "2.0.0",
-  "leyyo.delayed.ChangeOutcome#missing": "2.0.0",
-  "leyyo.delayed.ChangeOutcome#running": "2.0.0",
   "leyyo.delayed.DelayedJobLostError": "2.0.0",
   "leyyo.delayed.DelayedJobNotFoundError": "2.0.0",
   "leyyo.delayed.DelayedJobOutcome": "2.0.0",
@@ -34,5 +30,9 @@
   "leyyo.delayed.ExistsPolicy": "2.0.0",
   "leyyo.delayed.ExistsPolicy#keep": "2.0.0",
   "leyyo.delayed.ExistsPolicy#replace": "2.0.0",
-  "leyyo.delayed.InvalidRunAtError": "2.0.0"
+  "leyyo.delayed.InvalidRunAtError": "2.0.0",
+  "leyyo.delayed.JobChangeOutcome": "2.0.0",
+  "leyyo.delayed.JobChangeOutcome#done": "2.0.0",
+  "leyyo.delayed.JobChangeOutcome#missing": "2.0.0",
+  "leyyo.delayed.JobChangeOutcome#running": "2.0.0"
 }

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/delayed-entity",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "description": "Leyyo delayed jobs tied to records of @leyyo/entity: a job is skipped when its records are gone, in the trash or moved on",
   "keywords": [
     "leyyo",
@@ -40,7 +40,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -56,17 +56,17 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/delayed": "^0.1.11",
-    "@leyyo/entity": "^2.0.130"
+    "@leyyo/entity": "^2.0.161"
   },
   "devDependencies": {
     "@leyyo/cache": "^2.0.15",
-    "@leyyo/common-i18n": "^2.0.52",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/common-i18n": "^2.0.68",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/delayed": "*",
-    "@leyyo/entity": "^2.0.130",
-    "@leyyo/entity-types": "^2.0.23",
+    "@leyyo/entity": "^2.0.161",
+    "@leyyo/entity-types": "^2.0.36",
     "@leyyo/outbox": "^2.0.9",
     "@leyyo/record": "^0.1.1"
   }

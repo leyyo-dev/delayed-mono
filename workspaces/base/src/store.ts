@@ -1,5 +1,5 @@
 import type { AddOutcome } from './add-outcome.ts';
-import type { ChangeOutcome } from './change-outcome.ts';
+import type { JobChangeOutcome } from './job-change-outcome.ts';
 import type { ExistsPolicy } from './exists-policy.ts';
 
 /** The error of the last failed try of a job, as it is kept. */
@@ -127,12 +127,12 @@ export interface DelayedStore {
   /** The job, or `undefined`. */
   find(id: string): Promise<DelayedJobRecord | undefined>;
   /** Removes the job unless it is running; a parked job is removed too. */
-  cancel(id: string, now: Date): Promise<ChangeOutcome>;
+  cancel(id: string, now: Date): Promise<JobChangeOutcome>;
   /**
    * Gives the job another `runAt` unless it is running; a parked job is waiting again, with its
    * tries back at 0.
    */
-  reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome>;
+  reschedule(id: string, runAt: Date, now: Date): Promise<JobChangeOutcome>;
   /**
    * Claims the due jobs for `owner`: not parked, `runAt` at or before `now`, not running; the
    * oldest first, at most `limit`. Raises the `attempt` of each before it is given (in the claim's

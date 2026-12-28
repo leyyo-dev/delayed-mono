@@ -25,7 +25,7 @@ import {
 } from '@leyyo/core';
 import { retryTool } from '@leyyo/util-retry';
 import type { AddOutcome } from './add-outcome.ts';
-import type { ChangeOutcome } from './change-outcome.ts';
+import type { JobChangeOutcome } from './job-change-outcome.ts';
 import { DelayedJobLostError } from './delayed-job-lost.error.ts';
 import { DelayedJobNotFoundError } from './delayed-job-not-found.error.ts';
 import type { DelayedJobOutcome } from './delayed-job-outcome.ts';
@@ -151,7 +151,7 @@ export interface DelayedJobs {
    * Removes a job that has not started, parked ones too: `done`; `running` when it started (it
    * finishes), `missing` when there is none.
    */
-  cancel(id: string): Promise<ChangeOutcome>;
+  cancel(id: string): Promise<JobChangeOutcome>;
   /** The job, or `undefined`; with the isolation values it keeps (`isolation`). */
   find(id: string): Promise<DelayedJobRecord | undefined>;
   /**
@@ -447,7 +447,7 @@ class DelayedJobsImpl implements DelayedJobs {
     }
   }
 
-  async cancel(id: string): Promise<ChangeOutcome> {
+  async cancel(id: string): Promise<JobChangeOutcome> {
     const store = await this._open();
     const found = await store.find(id);
     const outcome = await store.cancel(id, await this._now(store));

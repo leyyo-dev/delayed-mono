@@ -1,5 +1,5 @@
 import type { AddOutcome } from '../add-outcome.ts';
-import type { ChangeOutcome } from '../change-outcome.ts';
+import type { JobChangeOutcome } from '../job-change-outcome.ts';
 import type { ExistsPolicy } from '../exists-policy.ts';
 import type {
   ClaimDueOptions,
@@ -52,7 +52,7 @@ class MemoryDelayedStore implements DelayedStore {
     return Promise.resolve(stored === undefined ? undefined : structuredClone(stored));
   }
 
-  cancel(id: string, now: Date): Promise<ChangeOutcome> {
+  cancel(id: string, now: Date): Promise<JobChangeOutcome> {
     const stored = this._jobs.get(id);
     if (stored === undefined) {
       return Promise.resolve('missing');
@@ -64,7 +64,7 @@ class MemoryDelayedStore implements DelayedStore {
     return Promise.resolve('done');
   }
 
-  reschedule(id: string, runAt: Date, now: Date): Promise<ChangeOutcome> {
+  reschedule(id: string, runAt: Date, now: Date): Promise<JobChangeOutcome> {
     const stored = this._jobs.get(id);
     if (stored === undefined) {
       return Promise.resolve('missing');
