@@ -20,6 +20,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Persistent one-off jobs scheduled to run at a specified time._
+
 # @leyyo/delayed-mono
 
 Delayed jobs of the Leyyo platform: one-off jobs that run at a time, wait in a store the application attaches (the system records of any record store), and can be tied to records
